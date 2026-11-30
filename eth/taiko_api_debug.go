@@ -5,7 +5,6 @@ package eth
 
 import (
 	"bytes"
-	"compress/zlib"
 	"errors"
 	"fmt"
 	"math/big"
@@ -26,13 +25,15 @@ import (
 	"github.com/ethereum/go-ethereum/triedb/database"
 )
 
-// Block-level transaction-list size limits. The raw guard bounds the work of
-// the compression check; the authoritative limit is the compressed size that
-// must fit one blob of data availability.
-const (
-	maxTxListRawBytes        = 16 * 1024 * 1024
-	maxTxListCompressedBytes = params.BlobTxFieldElementsPerBlob * params.BlobTxBytesPerFieldElement
-)
+// maxTxListRawBytes bounds the raw (decompressed) RLP transaction list accepted
+// for replay. It is a resource guard, not a protocol limit. Derivation does not
+// cap a block's compressed or decompressed transaction-list size. The replayed
+// list may also carry transactions the block skipped, which consume no gas, so
+// the block gas limit does not bound it either. The bound is 64 MiB because the
+// Engine API body limit is 128 MiB and the list travels there as hex. No list
+// derived through the Engine API can therefore exceed it. The RPC transport's
+// own request-size limit applies first.
+const maxTxListRawBytes = 64 * 1024 * 1024
 
 // txListWitnessOptions holds the optional flags for debug_executionWitnessForTxList.
 type txListWitnessOptions struct {
@@ -66,31 +67,14 @@ func decodeTxListWitnessTxs(txListRLP []byte) (types.Transactions, error) {
 	return recovered, nil
 }
 
-// checkTxListSize rejects a transaction list too large to be a valid block list.
+// checkTxListSize rejects a transaction list larger than maxTxListRawBytes
+// before any decoding work. It only bounds replay work and is not a protocol
+// rule, so no data-availability or compressed-size limit is applied.
 func checkTxListSize(raw []byte) error {
 	if len(raw) > maxTxListRawBytes {
 		return fmt.Errorf("tx list size %d exceeds raw limit %d", len(raw), maxTxListRawBytes)
 	}
-	compressed, err := zlibCompressedLen(raw)
-	if err != nil {
-		return err
-	}
-	if compressed > maxTxListCompressedBytes {
-		return fmt.Errorf("tx list compressed size %d exceeds block data limit %d", compressed, maxTxListCompressedBytes)
-	}
 	return nil
-}
-
-func zlibCompressedLen(raw []byte) (int, error) {
-	var buf bytes.Buffer
-	zw := zlib.NewWriter(&buf)
-	if _, err := zw.Write(raw); err != nil {
-		return 0, err
-	}
-	if err := zw.Close(); err != nil {
-		return 0, err
-	}
-	return buf.Len(), nil
 }
 
 // zkGasDifficultyMismatch reports whether the recomputed block zk gas differs
