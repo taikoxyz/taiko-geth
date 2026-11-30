@@ -46,9 +46,12 @@ jobs:
           service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_lifetime: 3600s
+          # Only the access token is needed. The default credentials file would land in the
+          # checkout and be copied into the builder stage (ADD .) and the GHA layer cache.
+          create_credentials_file: false
 
       - name: Login to GAR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: us-docker.pkg.dev
           username: oauth2accesstoken
@@ -157,9 +160,12 @@ jobs:
           service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_lifetime: 3600s
+          # Only the access token is needed. The default credentials file would land in the
+          # checkout and be copied into the builder stage (ADD .) and the GHA layer cache.
+          create_credentials_file: false
 
       - name: Login to GAR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: us-docker.pkg.dev
           username: oauth2accesstoken

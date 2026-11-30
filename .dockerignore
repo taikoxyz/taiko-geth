@@ -3,3 +3,6 @@
 build/_workspace
 build/_bin
 tests/testdata
+
+# google-github-actions/auth credentials file (backstop; CI sets create_credentials_file: false)
+gha-creds-*.json
