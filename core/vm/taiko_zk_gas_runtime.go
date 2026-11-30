@@ -416,10 +416,9 @@ func zkGasMemoryOOGGasAfter(gasBeforePreMemory, preMemoryCost, currentMemorySize
 	gas := gasBeforePreMemory - preMemoryCost
 	for _, memorySize := range memorySizes {
 		memoryCost, nextMemorySize, nextMemoryLastGasCost, ok := zkGasMemoryExpansionCost(currentMemorySize, memoryLastGasCost, memorySize)
-		if !ok {
-			return 0
-		}
-		if gas < memoryCost {
+		// The reference has no memory cap, so a size beyond it halts
+		// gas-preserving like any other unaffordable expansion.
+		if !ok || gas < memoryCost {
 			return gas
 		}
 		gas -= memoryCost
