@@ -1,6 +1,8 @@
 package eth
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
@@ -33,8 +36,52 @@ func TestDecodeTxListWitnessTxsMalformed(t *testing.T) {
 
 func TestCheckTxListSizeRawLimit(t *testing.T) {
 	big := make([]byte, maxTxListRawBytes+1)
+	if err := checkTxListSize(big[:maxTxListRawBytes]); err != nil {
+		t.Fatalf("list at the raw limit must be accepted: %v", err)
+	}
 	if err := checkTxListSize(big); err == nil {
 		t.Fatalf("expected raw-limit error")
+	}
+}
+
+// Derivation has no per-block DA limit, so a tx list that does not fit one blob
+// after zlib compression is still a list a canonical block may have been
+// derived from.
+func TestCheckTxListSizeAcceptsListLargerThanOneBlobCompressed(t *testing.T) {
+	blobBytes := params.BlobTxFieldElementsPerBlob * params.BlobTxBytesPerFieldElement
+	data := make([]byte, 0, 2*blobBytes)
+	word := common.Hash{}
+	for len(data) < 2*blobBytes {
+		word = crypto.Keccak256Hash(word[:])
+		data = append(data, word[:]...)
+	}
+	key, _ := crypto.GenerateKey()
+	tx, err := types.SignTx(types.NewTx(&types.LegacyTx{Gas: 21_000, GasPrice: big.NewInt(1), Data: data}), types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("sign tx: %v", err)
+	}
+	raw, err := rlp.EncodeToBytes(types.Transactions{tx})
+	if err != nil {
+		t.Fatalf("encode tx list: %v", err)
+	}
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if compressed.Len() <= blobBytes {
+		t.Fatalf("test list compresses to %d bytes, want more than one blob (%d)", compressed.Len(), blobBytes)
+	}
+
+	if err := checkTxListSize(raw); err != nil {
+		t.Fatalf("compressed tx-list size must not limit replay: %v", err)
+	}
+	txs, err := decodeTxListWitnessTxs(raw)
+	if err != nil || len(txs) != 1 {
+		t.Fatalf("decode: got %d txs, err %v", len(txs), err)
 	}
 }
 
