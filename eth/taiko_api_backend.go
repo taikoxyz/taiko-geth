@@ -122,7 +122,25 @@ func (a *TaikoAuthAPIBackend) LastL1OriginByBatchID(batchID *math.HexOrDecimal25
 		return nil, nil
 	}
 
-	return rawdb.ReadL1Origin(a.eth.ChainDb(), (*big.Int)(blockID))
+	l1Origin, err := rawdb.ReadL1Origin(a.eth.ChainDb(), (*big.Int)(blockID))
+	if err != nil || l1Origin == nil {
+		return l1Origin, err
+	}
+	if hash := rawdb.ReadCanonicalHash(a.eth.ChainDb(), blockID.ToInt().Uint64()); hash != (common.Hash{}) {
+		l1Origin = l1OriginOfBlock(l1Origin, hash)
+	}
+	return l1Origin, nil
+}
+
+// l1OriginOfBlock returns the given L1 origin if it belongs to the block with the given hash. An L1
+// origin that names another block at the same height was left by a block that is no longer
+// canonical, so the block has no L1 origin of its own, as after a beacon sync. An L1 origin without
+// a block hash is kept, since it cannot be checked.
+func l1OriginOfBlock(l1Origin *rawdb.L1Origin, blockHash common.Hash) *rawdb.L1Origin {
+	if l1Origin == nil || l1Origin.L2BlockHash == (common.Hash{}) || l1Origin.L2BlockHash == blockHash {
+		return l1Origin
+	}
+	return nil
 }
 
 // LastBlockIDByBatchID returns the ID of the last block for the given batch.
@@ -228,6 +246,7 @@ func (a *TaikoAuthAPIBackend) getLastBlockByBatchIdWithLimit(batchID *big.Int, m
 		if err != nil && !errors.Is(err, ethereum.NotFound) {
 			return nil, err
 		}
+		l1Origin = l1OriginOfBlock(l1Origin, currentBlock.Hash())
 		// Skip preconfirmation blocks.
 		if l1Origin != nil && l1Origin.IsPreconfBlock() {
 			currentBlock = a.eth.BlockChain().GetBlockByNumber(currentBlock.NumberU64() - 1)

@@ -333,3 +333,108 @@ func newShastaTestChain(t *testing.T) (ethdb.Database, *core.BlockChain, *big.In
 
 	return db, chain, proposalID, blocks
 }
+
+// newBatchLookupTestChain builds a chain of three blocks with anchor transactions, the first two in
+// the returned proposal and the last in a newer one.
+func newBatchLookupTestChain(t *testing.T) (ethdb.Database, *TaikoAuthAPIBackend, *big.Int, []*types.Block) {
+	t.Helper()
+
+	proposalBytes := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
+	proposalID := new(big.Int).SetBytes(proposalBytes)
+	matchExtra := append([]byte{0x00}, proposalBytes...)
+	newerExtra := append([]byte{0x00}, []byte{0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}...)
+	data := make([]byte, len(taiko.AnchorV4Selector))
+	copy(data, taiko.AnchorV4Selector)
+
+	genesis := &core.Genesis{
+		Config: params.TestChainConfig,
+		Alloc: types.GenesisAlloc{
+			testAddr: {Balance: big.NewInt(1_000_000_000_000_000_000)},
+		},
+	}
+	db := rawdb.NewMemoryDatabase()
+	chain, err := core.NewBlockChain(db, genesis, ethash.NewFaker(), nil)
+	if err != nil {
+		t.Fatalf("failed to create chain: %v", err)
+	}
+
+	tx := types.NewTx(&types.LegacyTx{
+		To:       &common.Address{1},
+		Value:    big.NewInt(0),
+		Gas:      50_000,
+		GasPrice: big.NewInt(1),
+		Data:     data,
+	})
+
+	var (
+		parentHash = chain.Genesis().Hash()
+		blocks     []*types.Block
+	)
+	for i := 1; i <= 3; i++ {
+		extra := matchExtra
+		if i == 3 {
+			extra = newerExtra
+		}
+		block := types.NewBlockWithHeader(&types.Header{
+			ParentHash: parentHash,
+			Number:     new(big.Int).SetUint64(uint64(i)),
+			Time:       uint64(i),
+			Difficulty: big.NewInt(1),
+			GasLimit:   30_000_000,
+			BaseFee:    big.NewInt(0),
+			Extra:      extra,
+		}).WithBody(types.Body{Transactions: types.Transactions{tx}})
+		rawdb.WriteBlock(db, block)
+		rawdb.WriteCanonicalHash(db, block.Hash(), block.NumberU64())
+		parentHash = block.Hash()
+		blocks = append(blocks, block)
+	}
+	chain.HeaderChain().SetCurrentHeader(blocks[len(blocks)-1].Header())
+
+	return db, &TaikoAuthAPIBackend{eth: &Ethereum{blockchain: chain, chainDb: db}}, proposalID, blocks
+}
+
+func TestGetLastBlockByBatchIdIgnoresL1OriginOfAnotherBlock(t *testing.T) {
+	db, backend, proposalID, blocks := newBatchLookupTestChain(t)
+	last := blocks[1]
+
+	// A preconfirmation L1 origin left at the height by another block.
+	rawdb.WriteL1Origin(db, last.Number(), &rawdb.L1Origin{
+		BlockID:     last.Number(),
+		L2BlockHash: common.Hash{0xaa},
+	})
+
+	blockID, err := backend.getLastBlockByBatchId(proposalID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if blockID.ToInt().Cmp(last.Number()) != 0 {
+		t.Fatalf("expected block %d, got %d", last.Number(), blockID.ToInt())
+	}
+
+	l1Origin, err := backend.LastL1OriginByBatchID((*math.HexOrDecimal256)(proposalID))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if l1Origin != nil {
+		t.Fatalf("expected no L1 origin, got %+v", l1Origin)
+	}
+}
+
+func TestGetLastBlockByBatchIdSkipsPreconfirmationBlock(t *testing.T) {
+	db, backend, proposalID, blocks := newBatchLookupTestChain(t)
+
+	// The last block of the proposal is a preconfirmation block.
+	rawdb.WriteL1Origin(db, blocks[1].Number(), &rawdb.L1Origin{
+		BlockID:     blocks[1].Number(),
+		L2BlockHash: blocks[1].Hash(),
+	})
+
+	blockID, err := backend.getLastBlockByBatchId(proposalID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if blockID.ToInt().Cmp(blocks[0].Number()) != 0 {
+		t.Fatalf("expected block %d, got %d", blocks[0].Number(), blockID.ToInt())
+	}
+}
