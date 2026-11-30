@@ -6,8 +6,14 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+  id-token: write # keyless GAR login via Workload Identity Federation
+
 env:
   REGISTRY_IMAGE: us-docker.pkg.dev/evmchain/images/taiko-geth
+  WIF_PROVIDER: projects/790288402401/locations/global/workloadIdentityPools/github-taiko-geth-images/providers/github
+  WIF_SERVICE_ACCOUNT: taiko-geth-image-publisher@evmchain.iam.gserviceaccount.com
 
 jobs:
   build:
@@ -32,12 +38,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+          # Only the access token is needed. The default credentials file would land in the
+          # checkout and be copied into the builder stage (ADD .) and the GHA layer cache.
+          create_credentials_file: false
+
       - name: Login to GAR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: us-docker.pkg.dev
-          username: _json_key
-          password: ${{ secrets.GAR_JSON_KEY }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-auth.outputs.access_token }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -134,12 +152,24 @@ jobs:
             type=ref,event=tag
             type=sha
 
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+          # Only the access token is needed. The default credentials file would land in the
+          # checkout and be copied into the builder stage (ADD .) and the GHA layer cache.
+          create_credentials_file: false
+
       - name: Login to GAR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: us-docker.pkg.dev
-          username: _json_key
-          password: ${{ secrets.GAR_JSON_KEY }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-auth.outputs.access_token }}
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
