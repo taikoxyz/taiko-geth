@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.1](https://github.com/taikoxyz/taiko-geth/compare/v2.9.0...v2.9.1) (2026-12-18)
+
+
+### Chores
+
+* **ci:** upgrade Node.js to 26.15.1 ([#627](https://github.com/taikoxyz/taiko-geth/issues/627)) ([1b7e9e7](https://github.com/taikoxyz/taiko-geth/commit/1b7e9e7f921cf708578e21dd988c05d76f696920))
+
 ## [2.9.0](https://github.com/taikoxyz/taiko-geth/compare/v2.8.0...v2.9.0) (2026-11-30)
 
 
