@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.9.1](https://github.com/taikoxyz/taiko-geth/compare/v2.9.0...v2.9.1) (2026-12-24)
+
+
+### Chores
+
+* **ci:** upgrade Node.js to 26.15.1 ([#627](https://github.com/taikoxyz/taiko-geth/issues/627)) ([1b7e9e7](https://github.com/taikoxyz/taiko-geth/commit/1b7e9e7f921cf708578e21dd988c05d76f696920))
+
+
+### Workflow
+
+* **repo:** remove [@claude](https://github.com/claude) workflow ([#629](https://github.com/taikoxyz/taiko-geth/issues/629)) ([e0ef674](https://github.com/taikoxyz/taiko-geth/commit/e0ef674540b1b189e76185f9ff387fbc52c76ff3))
+* **repo:** run release-please with a GitHub App ([#630](https://github.com/taikoxyz/taiko-geth/issues/630)) ([fe06df8](https://github.com/taikoxyz/taiko-geth/commit/fe06df823b1b7508d3fe6524cc143b836e82d21a))
+* **repo:** use the shared AI review ([#631](https://github.com/taikoxyz/taiko-geth/issues/631)) ([4bb401f](https://github.com/taikoxyz/taiko-geth/commit/4bb401f05633a8dee5a150f904e39d549065c9ff))
+
 ## [2.9.0](https://github.com/taikoxyz/taiko-geth/compare/v2.8.0...v2.9.0) (2026-11-30)
 
 
