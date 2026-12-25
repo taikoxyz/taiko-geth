@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/consensus/misc"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
 	"github.com/ethereum/go-ethereum/core"
@@ -490,6 +491,15 @@ func (b *EthAPIBackend) FeeHistory(ctx context.Context, blockCount uint64, lastB
 
 func (b *EthAPIBackend) BaseFee(ctx context.Context) *big.Int {
 	header := b.CurrentHeader()
+	// CHANGE(taiko): from Shasta on, the base fee follows EIP-4396. The timestamp of
+	// the next block is unknown, so its fork is taken to be the one of the head.
+	if b.ChainConfig().IsShasta(header.Time) {
+		var blockTime uint64
+		if parent := b.eth.blockchain.GetHeaderByHash(header.ParentHash); parent != nil {
+			blockTime = header.Time - parent.Time
+		}
+		return misc.CalcEIP4396BaseFee(b.ChainConfig(), header, blockTime, header.Time)
+	}
 	next := new(big.Int).Add(header.Number, common.Big1)
 	if b.ChainConfig().IsLondon(next) {
 		return eip1559.CalcBaseFee(b.ChainConfig(), header)

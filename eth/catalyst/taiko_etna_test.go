@@ -1040,6 +1040,29 @@ func TestEtnaInvalidFirstBlock(t *testing.T) {
 	n.extend(n.mustBuild(n.attributes(etnaTestTime)))
 }
 
+// TestNextBaseFeeRPC checks that eth_baseFee returns the base fee of the next block.
+func TestNextBaseFeeRPC(t *testing.T) {
+	n := startEtnaNode(t, etnaTestGenesis(nil))
+	for i, timestamp := range []uint64{
+		etnaTestTime - 9, etnaTestTime - 6, etnaTestTime - 5,
+		etnaTestTime, etnaTestTime + 1, etnaTestTime + 6,
+	} {
+		var have hexutil.Big
+		if err := n.rpc.Call(&have, "eth_baseFee"); err != nil {
+			t.Fatal(err)
+		}
+		if timestamp < etnaTestTime {
+			n.extendUnzen(n.unzenPayload(timestamp, byte(i+1)))
+		} else {
+			n.extend(n.mustBuild(n.attributes(timestamp)))
+		}
+		// The node cannot know that the next block is the first one of Etna.
+		if want := n.head().BaseFee; timestamp != etnaTestTime && have.ToInt().Cmp(want) != 0 {
+			t.Errorf("eth_baseFee before block %d = %v, want %v", n.head().Number, have.ToInt(), want)
+		}
+	}
+}
+
 func TestEtnaRPC(t *testing.T) {
 	n := startEtnaNode(t, etnaTestGenesis(nil))
 	// Another node builds the Unzen blocks, so that this one has no record of their
