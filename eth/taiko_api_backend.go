@@ -305,6 +305,7 @@ func (a *TaikoAuthAPIBackend) SetL1OriginSignature(blockID *math.HexOrDecimal256
 }
 
 // TxPoolContent retrieves the transaction pool content with the given upper limits.
+// The locals can be null.
 //
 // Deprecated: proposers fetch tx lists from alethia-reth, which serves taikoAuth_txPoolContent
 // and taikoAuth_txPoolContentWithMinTip; kept for compatibility.
@@ -313,16 +314,20 @@ func (a *TaikoAuthAPIBackend) TxPoolContent(
 	baseFee *big.Int,
 	blockMaxGasLimit uint64,
 	maxBytesPerTxList uint64,
-	locals []string,
+	locals *[]string,
 	maxTransactionsLists uint64,
 ) ([]*miner.PreBuiltTxList, error) {
+	var localAccounts []string
+	if locals != nil {
+		localAccounts = *locals
+	}
 	log.Debug(
 		"Fetching L2 pending transactions finished",
 		"baseFee", baseFee,
 		"blockMaxGasLimit", blockMaxGasLimit,
 		"maxBytesPerTxList", maxBytesPerTxList,
 		"maxTransactions", maxTransactionsLists,
-		"locals", locals,
+		"locals", localAccounts,
 	)
 
 	return a.eth.Miner().BuildTransactionsLists(
@@ -330,12 +335,13 @@ func (a *TaikoAuthAPIBackend) TxPoolContent(
 		baseFee,
 		blockMaxGasLimit,
 		maxBytesPerTxList,
-		locals,
+		localAccounts,
 		maxTransactionsLists,
 	)
 }
 
 // TxPoolContentWithMinTip retrieves the transaction pool content with the given upper limits and minimum tip.
+// The locals can be null.
 //
 // Deprecated: proposers fetch tx lists from alethia-reth, which serves taikoAuth_txPoolContent
 // and taikoAuth_txPoolContentWithMinTip; kept for compatibility.
@@ -344,17 +350,21 @@ func (a *TaikoAuthAPIBackend) TxPoolContentWithMinTip(
 	baseFee *big.Int,
 	blockMaxGasLimit uint64,
 	maxBytesPerTxList uint64,
-	locals []string,
+	locals *[]string,
 	maxTransactionsLists uint64,
 	minTip uint64,
 ) ([]*miner.PreBuiltTxList, error) {
+	var localAccounts []string
+	if locals != nil {
+		localAccounts = *locals
+	}
 	log.Debug(
 		"Fetching L2 pending transactions finished",
 		"baseFee", baseFee,
 		"blockMaxGasLimit", blockMaxGasLimit,
 		"maxBytesPerTxList", maxBytesPerTxList,
 		"maxTransactions", maxTransactionsLists,
-		"locals", locals,
+		"locals", localAccounts,
 		"minTip", minTip,
 	)
 
@@ -363,7 +373,7 @@ func (a *TaikoAuthAPIBackend) TxPoolContentWithMinTip(
 		baseFee,
 		blockMaxGasLimit,
 		maxBytesPerTxList,
-		locals,
+		localAccounts,
 		maxTransactionsLists,
 		minTip,
 	)

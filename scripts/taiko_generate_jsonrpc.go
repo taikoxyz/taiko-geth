@@ -133,6 +133,9 @@ func generateTypeRef(goType reflect.Type) map[string]interface{} {
 				"$ref": "#/definitions/*hexutil.Big",
 			}
 		}
+		if goType.Elem().Kind() == reflect.Slice {
+			return generateTypeRef(goType.Elem())
+		}
 	case reflect.Slice:
 		elem := goType.Elem()
 		if elem.Kind() == reflect.Pointer {

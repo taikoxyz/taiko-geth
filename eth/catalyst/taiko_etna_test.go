@@ -785,6 +785,30 @@ func TestEtnaPoolBuild(t *testing.T) {
 	n.extend(envelope)
 }
 
+// TestTxPoolContentLocals checks that a proposer can leave out the local accounts. The
+// Go client sends null then.
+func TestTxPoolContentLocals(t *testing.T) {
+	n := startEtnaNode(t, etnaTestGenesis(nil))
+	tx := n.tx(testKey, 0, &etnaTarget, 21_000, nil)
+	if err := n.eth.TxPool().Add([]*types.Transaction{tx}, true)[0]; err != nil {
+		t.Fatal(err)
+	}
+	for name, locals := range map[string][]string{"null": nil, "empty": {}, "one": {testAddr.Hex()}} {
+		for method, minTip := range map[string][]any{
+			"taikoAuth_txPoolContent":           nil,
+			"taikoAuth_txPoolContentWithMinTip": {uint64(1)},
+		} {
+			args := append([]any{etnaCoinbase, big.NewInt(10_000_000), uint64(etnaTestGas), uint64(100_000), locals, uint64(1)}, minTip...)
+			var lists []*miner.PreBuiltTxList
+			if err := n.rpc.Call(&lists, method, args...); err != nil {
+				t.Errorf("%s, %s locals: %v", method, name, err)
+			} else if len(lists) != 1 || len(lists[0].TxList) != 1 || lists[0].TxList[0].Hash() != tx.Hash() {
+				t.Errorf("%s, %s locals: lists = %+v, want one with the pooled transaction", method, name, lists)
+			}
+		}
+	}
+}
+
 // TestEtnaAccessListBound covers the EIP-7928 limit of one item per 2000 gas. A block
 // from a given list is built past it, import rejects that block, and a block from the
 // pool is not built at all.
