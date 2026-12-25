@@ -202,15 +202,24 @@ func (a *TaikoAuthAPIBackend) getLastBlockByBatchIdWithLimit(batchID *big.Int, m
 		lookedBack   uint64
 	)
 
-	for currentBlock != nil &&
-		currentBlock.Transactions().Len() > 0 &&
-		bytes.HasPrefix(currentBlock.Transactions()[0].Data(), taiko.AnchorV4Selector) {
+	for currentBlock != nil {
+		isEtna := a.eth.BlockChain().Config().IsEtna(currentBlock.Time())
+		if !isEtna && (currentBlock.Transactions().Len() == 0 ||
+			!bytes.HasPrefix(currentBlock.Transactions()[0].Data(), taiko.AnchorV4Selector)) {
+			break
+		}
 		if lookedBack >= maxLookback {
 			return nil, ErrProposalLastBlockLookbackExceeded
 		}
 		lookedBack++
 		if currentBlock.NumberU64() == 0 {
 			break
+		}
+		// Etna blocks have no anchor transaction and no proposal ID in their
+		// extraData. Skip them to reach the history below the fork.
+		if isEtna {
+			currentBlock = a.eth.BlockChain().GetBlockByNumber(currentBlock.NumberU64() - 1)
+			continue
 		}
 		proposalID, err := core.DecodeShastaProposalID(currentBlock.Header().Extra)
 		if err != nil {
@@ -243,6 +252,16 @@ func (a *TaikoAuthAPIBackend) getLastBlockByBatchIdWithLimit(batchID *big.Int, m
 		return (*hexutil.Big)(currentBlock.Number()), nil
 	}
 	return nil, ethereum.NotFound
+}
+
+// EtnaStakingAddress returns the EtnaStaking proxy that every Etna block of this
+// chain calls first, or null if the chain has none.
+func (a *TaikoAuthAPIBackend) EtnaStakingAddress() *common.Address {
+	staking, ok := params.EtnaStakingAddress(a.eth.BlockChain().Config().ChainID)
+	if !ok {
+		return nil
+	}
+	return &staking
 }
 
 // SetHeadL1Origin sets the latest L2 block's corresponding L1 origin.

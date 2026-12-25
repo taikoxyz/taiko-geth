@@ -141,8 +141,12 @@ func (oracle *Oracle) processBlock(bf *blockFees, percentiles []float64) {
 	var txIndex int
 	sumGasUsed := sorter[0].gasUsed
 
+	// CHANGE(taiko): from Etna the gas used of a block is not the sum of what its
+	// transactions used, so take the sum. Before Etna the two are equal.
+	totalGasUsed := bf.receipts[len(bf.receipts)-1].CumulativeGasUsed
+
 	for i, p := range percentiles {
-		thresholdGasUsed := uint64(float64(bf.block.GasUsed()) * p / 100)
+		thresholdGasUsed := uint64(float64(totalGasUsed) * p / 100)
 		for sumGasUsed < thresholdGasUsed && txIndex < len(bf.block.Transactions())-1 {
 			txIndex++
 			sumGasUsed += sorter[txIndex].gasUsed

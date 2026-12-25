@@ -264,7 +264,7 @@ func (api *API) traceChain(start, end *types.Block, config *TraceConfig, closed 
 				// Trace all the transactions contained within
 				for i, tx := range task.block.Transactions() {
 					// CHANGE(taiko): mark the first transaction as anchor transaction.
-					if i == 0 && api.backend.ChainConfig().Taiko {
+					if i == 0 && api.backend.ChainConfig().HasAnchorTx(task.block.Time()) {
 						if err := tx.MarkAsAnchor(); err != nil {
 							log.Warn("Mark anchor transaction error", "error", err)
 							task.results[i] = &txTraceResult{TxHash: tx.Hash(), Error: err.Error()}
@@ -541,7 +541,7 @@ func (api *API) IntermediateRoots(ctx context.Context, hash common.Hash, config 
 
 	for i, tx := range block.Transactions() {
 		// CHANGE(taiko): mark the first transaction as anchor transaction.
-		if i == 0 && chainConfig.Taiko {
+		if i == 0 && chainConfig.HasAnchorTx(block.Time()) {
 			if err := tx.MarkAsAnchor(); err != nil {
 				return nil, err
 			}
@@ -621,7 +621,7 @@ func (api *API) traceBlock(ctx context.Context, block *types.Block, config *Trac
 	)
 	for i, tx := range txs {
 		// CHANGE(taiko): mark the first transaction as anchor transaction.
-		if i == 0 && api.backend.ChainConfig().Taiko {
+		if i == 0 && api.backend.ChainConfig().HasAnchorTx(block.Time()) {
 			if err := tx.MarkAsAnchor(); err != nil {
 				return nil, err
 			}
@@ -667,7 +667,7 @@ func (api *API) traceBlockParallel(ctx context.Context, block *types.Block, stat
 	}
 
 	// CHANGE(taiko): mark the first transaction as anchor transaction.
-	if len(txs) > 0 && api.backend.ChainConfig().Taiko {
+	if len(txs) > 0 && api.backend.ChainConfig().HasAnchorTx(block.Time()) {
 		if err := txs[0].MarkAsAnchor(); err != nil {
 			return nil, err
 		}
@@ -808,7 +808,7 @@ func (api *API) standardTraceBlockToFile(ctx context.Context, block *types.Block
 
 	for i, tx := range block.Transactions() {
 		// CHANGE(taiko): mark the first transaction as anchor transaction.
-		if i == 0 && chainConfig.Taiko {
+		if i == 0 && chainConfig.HasAnchorTx(block.Time()) {
 			if err := tx.MarkAsAnchor(); err != nil {
 				return nil, err
 			}

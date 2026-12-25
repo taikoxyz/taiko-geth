@@ -287,7 +287,7 @@ func (eth *Ethereum) stateAtTransaction(ctx context.Context, block *types.Block,
 	signer := types.MakeSigner(eth.blockchain.Config(), block.Number(), block.Time())
 	for idx, tx := range block.Transactions() {
 		// CHANGE(taiko): mark the first transaction as anchor transaction.
-		if idx == 0 && eth.blockchain.Config().Taiko {
+		if idx == 0 && eth.blockchain.Config().HasAnchorTx(block.Time()) {
 			if err := tx.MarkAsAnchor(); err != nil {
 				return nil, vm.BlockContext{}, nil, nil, err
 			}

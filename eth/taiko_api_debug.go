@@ -178,25 +178,22 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 	}
 	evm := vm.NewEVM(core.NewEVMBlockContext(header, bc, &header.Coinbase), state.NewHookedState(statedb, hooks), config, vm.Config{})
 	var zkGasMeter *vm.ZkGasMeter
-	if config.IsUnzen(header.Time) {
+	if config.HasZkGas(header.Time) {
 		zkGasMeter = vm.NewZkGasMeter(&vm.UnzenZkGasSchedule)
 		evm.SetZkGasMeter(zkGasMeter)
 	}
 
 	// CHANGE(taiko): apply the same pre-execution system calls as canonical block
-	// processing (EIP-4788 beacon-block-root, EIP-2935 parent-block-hash) before
-	// replaying transactions, so the witness captures their state accesses and the
-	// replay reproduces the canonical post-state. BLOCKHASH needs no equivalent:
-	// the opcode itself records the resolved ancestor headers in the witness, and
-	// the cross-client stateless executor serves BLOCKHASH from those headers.
-	beaconRoot := block.BeaconRoot()
-	pragueActive := config.IsPrague(block.Number(), block.Time())
-	if beaconRoot != nil {
-		core.ProcessBeaconBlockRoot(*beaconRoot, evm, nil)
+	// processing (EIP-4788 beacon-block-root, EIP-2935 parent-block-hash, the Etna
+	// block-start call) before replaying transactions, so the witness captures
+	// their state accesses and the replay reproduces the canonical post-state.
+	// BLOCKHASH needs no equivalent: the opcode itself records the resolved
+	// ancestor headers in the witness, and the cross-client stateless executor
+	// serves BLOCKHASH from those headers.
+	if err := core.ValidateEtnaExecution(config, header); err != nil {
+		return nil, nil, err
 	}
-	if pragueActive {
-		core.ProcessParentBlockHash(block.ParentHash(), evm, nil)
-	}
+	core.PreExecution(context.Background(), block.BeaconRoot(), parent, config, evm, header.Number, header.Time)
 
 	gasPool := core.NewGasPool(header.GasLimit)
 	rules := config.Rules(header.Number, true, header.Time)
@@ -213,7 +210,8 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 		goldenTouchNonce uint64
 		treasury         common.Address
 	)
-	if config.Taiko {
+	hasAnchor := config.HasAnchorTx(header.Time)
+	if hasAnchor {
 		goldenTouchNonce = statedb.GetNonce(taiko.GoldenTouchAccount)
 		treasury = core.TaikoTreasuryAddress(config.ChainID)
 		statedb.GetBalance(treasury)
@@ -223,7 +221,8 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 	for i, tx := range txs {
 		// The first list position only decides fatality: any failure there
 		// aborts the request instead of skipping the transaction.
-		isFirst := i == 0 && config.Taiko
+		// An Etna block has no such mandatory transaction.
+		isFirst := i == 0 && hasAnchor
 		if tx.Type() == types.BlobTxType {
 			if isFirst {
 				return nil, nil, errors.New("first transaction must not be a blob transaction")
@@ -266,7 +265,7 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 		// CHANGE(taiko): anchor exemptions follow the reference triple at any
 		// list position; the assignment also clears any in-memory flag the
 		// transaction object may carry.
-		msg.IsAnchor = config.Taiko && sender == taiko.GoldenTouchAccount &&
+		msg.IsAnchor = hasAnchor && sender == taiko.GoldenTouchAccount &&
 			tx.Nonce() == goldenTouchNonce && tx.To() != nil && *tx.To() == treasury
 
 		snap := statedb.Snapshot()
@@ -326,7 +325,7 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 	// account and prefetches the exclusion proof. The caller never exists, so
 	// the existence rule keeps its key preimage out of the response, matching
 	// the reference exactly. Only done when a system call actually ran.
-	if beaconRoot != nil || pragueActive {
+	if block.BeaconRoot() != nil || config.IsPrague(header.Number, header.Time) {
 		statedb.GetBalance(params.SystemAddress)
 	}
 	statedb.IntermediateRoot(rules)

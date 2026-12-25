@@ -414,6 +414,11 @@ func (sim *simulator) processBlock(ctx context.Context, block *simBlock, header,
 	if precompiles != nil {
 		evm.SetPrecompiles(precompiles)
 	}
+	// CHANGE(taiko): report an Etna block that cannot execute, instead of
+	// simulating it without its block-start call.
+	if err := core.ValidateEtnaExecution(sim.chainConfig, header); err != nil {
+		return nil, nil, nil, &invalidParamsError{err.Error()}
+	}
 	// Run pre-execution system calls
 	blockAccessList.Merge(core.PreExecution(ctx, header.ParentBeaconRoot, parent, sim.chainConfig, evm, header.Number, header.Time))
 
@@ -705,6 +710,18 @@ func (sim *simulator) makeHeaders(blocks []simBlock) ([]*types.Header, error) {
 			slot := *header.SlotNumber + 1
 			slotNumber = &slot
 		}
+		// CHANGE(taiko): an Etna block needs extraData and a non-zero beacon root
+		// to execute, so it keeps those of an Etna parent. Its slot number is
+		// always its block number.
+		var extra []byte
+		if sim.chainConfig.IsEtna(timestamp) {
+			extra = header.Extra
+			if overrides.BeaconRoot == nil && sim.chainConfig.IsEtna(header.Time) {
+				parentBeaconRoot = header.ParentBeaconRoot
+			}
+			slot := number.Uint64()
+			slotNumber = &slot
+		}
 		header = overrides.MakeHeader(&types.Header{
 			UncleHash:        types.EmptyUncleHash,
 			ReceiptHash:      types.EmptyReceiptsHash,
@@ -715,6 +732,7 @@ func (sim *simulator) makeHeaders(blocks []simBlock) ([]*types.Header, error) {
 			WithdrawalsHash:  withdrawalsHash,
 			ParentBeaconRoot: parentBeaconRoot,
 			SlotNumber:       slotNumber,
+			Extra:            extra,
 		})
 		res[bi] = header
 	}

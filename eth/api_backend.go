@@ -92,6 +92,11 @@ func (b *EthAPIBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumb
 	if number == rpc.PendingBlockNumber {
 		block, _, _ := b.eth.miner.Pending()
 		if block == nil {
+			// CHANGE(taiko): nothing to build a pending block from on top of an
+			// Etna head, its beacon root is not known. That is not an error.
+			if b.ChainConfig().IsEtna(b.CurrentHeader().Time) {
+				return nil, nil
+			}
 			return nil, errors.New("pending block is not available")
 		}
 		return block.Header(), nil
@@ -149,6 +154,11 @@ func (b *EthAPIBackend) BlockByNumber(ctx context.Context, number rpc.BlockNumbe
 	if number == rpc.PendingBlockNumber {
 		block, _, _ := b.eth.miner.Pending()
 		if block == nil {
+			// CHANGE(taiko): nothing to build a pending block from on top of an
+			// Etna head, its beacon root is not known. That is not an error.
+			if b.ChainConfig().IsEtna(b.CurrentHeader().Time) {
+				return nil, nil
+			}
 			return nil, errors.New("pending block is not available")
 		}
 		return block, nil
