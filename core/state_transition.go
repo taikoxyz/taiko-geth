@@ -410,6 +410,11 @@ func ApplyMessage(evm *vm.EVM, msg *Message, gp *GasPool) (*ExecutionResult, err
 	if gp == nil {
 		gp = NewGasPool(msg.GasLimit)
 	}
+	// CHANGE(taiko): Etna has no anchor transaction, so a marker left on a
+	// transaction by a block of an earlier era grants nothing.
+	if msg.IsAnchor && !evm.ChainConfig().HasAnchorTx(evm.Context.Time) {
+		msg.IsAnchor = false
+	}
 	evm.SetTxContext(NewEVMTxContext(msg))
 	return newStateTransition(evm, msg, gp).execute()
 }
@@ -605,7 +610,8 @@ func (st *stateTransition) preCheck(rules params.Rules) error {
 	}
 	if !msg.skipGasLimitCapCheck {
 		// Verify tx gas limit does not exceed the EIP-8037 total cap, or the EIP-7825 cap before it.
-		if err := CheckGasLimitCap(msg.GasLimit, rules); err != nil {
+		// CHANGE(taiko): Etna has no total cap, only the block gas limit.
+		if err := CheckGasLimitCap(msg.GasLimit, rules); err != nil && !st.evm.ChainConfig().IsEtna(st.evm.Context.Time) {
 			return err
 		}
 	}
@@ -832,13 +838,19 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 			new(uint256.Int).SetUint64(gasUsed),
 			new(uint256.Int).SetUint64(st.evm.Context.BaseFee.Uint64()),
 		)
-		feeCoinbase := new(uint256.Int).Div(
-			new(uint256.Int).Mul(totalFee, new(uint256.Int).SetUint64(uint64(st.msg.BasefeeSharingPctg))),
-			new(uint256.Int).SetUint64(100),
-		)
-		feeTreasury := new(uint256.Int).Sub(totalFee, feeCoinbase)
-		st.state.AddBalance(st.getTreasuryAddress(), feeTreasury, tracing.BalanceIncreaseTreasury)
-		st.state.AddBalance(st.evm.Context.Coinbase, feeCoinbase, tracing.BalanceIncreaseBaseFeeSharing)
+		if st.evm.ChainConfig().IsEtna(st.evm.Context.Time) {
+			// Etna grants the whole base fee to the coinbase. The treasury must not
+			// be touched, or it would appear in the block access list.
+			st.state.AddBalance(st.evm.Context.Coinbase, totalFee, tracing.BalanceIncreaseBaseFeeSharing)
+		} else {
+			feeCoinbase := new(uint256.Int).Div(
+				new(uint256.Int).Mul(totalFee, new(uint256.Int).SetUint64(uint64(st.msg.BasefeeSharingPctg))),
+				new(uint256.Int).SetUint64(100),
+			)
+			feeTreasury := new(uint256.Int).Sub(totalFee, feeCoinbase)
+			st.state.AddBalance(st.getTreasuryAddress(), feeTreasury, tracing.BalanceIncreaseTreasury)
+			st.state.AddBalance(st.evm.Context.Coinbase, feeCoinbase, tracing.BalanceIncreaseBaseFeeSharing)
+		}
 	}
 	return &ExecutionResult{
 		UsedGas:    gasUsed,

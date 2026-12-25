@@ -11,8 +11,11 @@ import (
 )
 
 // EIP-4396 calculation parameters.
-const blockTimeTarget uint64 = 2
-const maxGasTargetTargetPercentage uint64 = 95
+const (
+	blockTimeTargetShasta        uint64 = 2
+	blockTimeTargetEtna          uint64 = 4
+	maxGasTargetTargetPercentage uint64 = 95
+)
 
 // Min and Max base fee for Shasta blocks.
 var (
@@ -33,7 +36,7 @@ func VerifyEIP4396Header(
 		return errors.New("header is missing baseFee")
 	}
 	// Verify the baseFee is correct based on the parent header.
-	expectedBaseFee := CalcEIP4396BaseFee(config, parent, parentBlockTime)
+	expectedBaseFee := CalcEIP4396BaseFee(config, parent, parentBlockTime, header.Time)
 	if header.BaseFee.Cmp(expectedBaseFee) != 0 {
 		return fmt.Errorf("invalid baseFee: have %s, want %s, parentBaseFee %s, parentGasUsed %d, parentBlockTime %d",
 			header.BaseFee, expectedBaseFee, parent.BaseFee, parent.GasUsed, parentBlockTime)
@@ -41,11 +44,17 @@ func VerifyEIP4396Header(
 	return nil
 }
 
-// CalcEIP4396BaseFee calculates the EIP-4396 basefee of the header.
-func CalcEIP4396BaseFee(config *params.ChainConfig, parent *types.Header, parentBlockTime uint64) *big.Int {
+// CalcEIP4396BaseFee calculates the EIP-4396 basefee of the block with the given
+// timestamp on top of parent. The block time target is the one of that block, not
+// of its parent, so the first Etna block already uses Etna's.
+func CalcEIP4396BaseFee(config *params.ChainConfig, parent *types.Header, parentBlockTime uint64, timestamp uint64) *big.Int {
 	// If the parent is genesis, use the initial base fee for the first post-genesis block.
 	if parent.Number.Cmp(common.Big0) == 0 {
 		return new(big.Int).SetUint64(params.ShastaInitialBaseFee)
+	}
+	blockTimeTarget := blockTimeTargetShasta
+	if config.IsEtna(timestamp) {
+		blockTimeTarget = blockTimeTargetEtna
 	}
 	parentGasTarget := parent.GasLimit / config.ElasticityMultiplier()
 	parentAdjustedGasTarget := min(

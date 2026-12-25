@@ -324,6 +324,10 @@ func SetupGenesisBlockWithOverride(db ethdb.Database, triedb *triedb.Database, g
 	if genesis != nil && genesis.Config == nil {
 		return nil, common.Hash{}, nil, errGenesisNoConfig
 	}
+	// CHANGE(taiko): refuse a state that the Etna rules do not cover.
+	if err := genesis.checkEtnaAlloc(); err != nil {
+		return nil, common.Hash{}, nil, err
+	}
 	// Commit the genesis if the database is empty
 	ghash := rawdb.ReadCanonicalHash(db, 0)
 	if (ghash == common.Hash{}) {

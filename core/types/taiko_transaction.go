@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"errors"
+	"fmt"
 
 	"github.com/ethereum/go-ethereum/rlp"
 )
@@ -46,6 +47,59 @@ func DecodeTaikoTxList(b []byte) (Transactions, error) {
 		return nil, rlp.ErrMoreThanOneValue
 	}
 	return txs, nil
+}
+
+// DecodeEtnaTxList decodes the RLP transaction list an Etna block is built from.
+// The list fails as a whole unless every element is a transaction in its
+// consensus form whose fields have the width the reference client gives them, so
+// that both clients reject the same lists.
+func DecodeEtnaTxList(b []byte) (Transactions, error) {
+	txs := Transactions{}
+	if err := rlp.DecodeBytes(b, &txs); err != nil {
+		return nil, err
+	}
+	for i, tx := range txs {
+		if err := tx.checkFieldWidths(); err != nil {
+			return nil, fmt.Errorf("transaction %d: %w", i, err)
+		}
+	}
+	return txs, nil
+}
+
+// checkFieldWidths rejects the values that this package's integers can hold but
+// the consensus encoding of a transaction cannot.
+func (tx *Transaction) checkFieldWidths() error {
+	v, _, _ := tx.RawSignatureValues()
+	if tx.Type() == LegacyTxType {
+		// Unprotected signatures have 27 or 28, protected ones 35 and up.
+		if !v.IsUint64() || v.Uint64() >= 35 {
+			if deriveChainId(v).BitLen() > 64 {
+				return errors.New("chain id exceeds 64 bits")
+			}
+		} else if v.Uint64() != 27 && v.Uint64() != 28 {
+			return ErrInvalidSig
+		}
+	} else {
+		if v.BitLen() > 1 {
+			return ErrInvalidYParity
+		}
+		if tx.ChainId().BitLen() > 64 {
+			return errors.New("chain id exceeds 64 bits")
+		}
+	}
+	if tx.GasFeeCap().BitLen() > 128 || tx.GasTipCap().BitLen() > 128 {
+		return errors.New("fee exceeds 128 bits")
+	}
+	if tx.BlobGasFeeCap() != nil && tx.BlobGasFeeCap().BitLen() > 128 {
+		return errors.New("blob fee exceeds 128 bits")
+	}
+	if tx.Value().BitLen() > 256 {
+		return errors.New("value exceeds 256 bits")
+	}
+	if tx.BlobTxSidecar() != nil {
+		return errors.New("transaction carries a blob sidecar")
+	}
+	return nil
 }
 
 // decodeUnvalidated decodes one RLP-encoded transaction like DecodeRLP, but

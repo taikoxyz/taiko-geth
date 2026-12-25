@@ -69,6 +69,10 @@ type BlockContext struct {
 	SlotNum     uint64         // Provides information for SLOTNUM
 
 	CostPerStateByte uint64 // CostPerByte for new state after EIP-8037
+
+	// CHANGE(taiko): extraData of the block, carries the arguments of the Etna
+	// block-start call. No opcode reads it.
+	ExtraData []byte
 }
 
 // TxContext provides the EVM with information about a transaction.

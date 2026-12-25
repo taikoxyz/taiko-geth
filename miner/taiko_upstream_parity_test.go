@@ -709,7 +709,7 @@ func nextParitySeal(t *testing.T, chain *core.BlockChain, sc *parityScenario) pa
 	}
 	s.baseFee = big.NewInt(params.InitialBaseFee)
 	if sc.config.IsShasta(s.timestamp) {
-		s.baseFee = misc.CalcEIP4396BaseFee(sc.config, s.parent, s.parentBlockTime)
+		s.baseFee = misc.CalcEIP4396BaseFee(sc.config, s.parent, s.parentBlockTime, s.timestamp)
 	}
 	taikoL2Address := core.TaikoTreasuryAddress(sc.config.ChainID)
 	s.anchor = types.MustSignNewTx(goldenTouchTestKey(t), types.LatestSigner(sc.config), &types.DynamicFeeTx{

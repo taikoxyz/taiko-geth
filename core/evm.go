@@ -89,6 +89,7 @@ func NewEVMBlockContext(header *types.Header, chain ChainContext, author *common
 		Random:           random,
 		SlotNum:          slotNum,
 		CostPerStateByte: params.CostPerStateByte,
+		ExtraData:        header.Extra, // CHANGE(taiko): read by the Etna block-start call.
 	}
 }
 

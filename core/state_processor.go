@@ -68,6 +68,10 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 // returns the amount of gas that was used in the process. If any of the
 // transactions failed to execute due to insufficient gas it will return an error.
 func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, execIndex *atomic.Int64, stats *ProcessStats) (*ProcessResult, error) {
+	// CHANGE(taiko): the block-start call needs what the header carries for it.
+	if err := ValidateEtnaExecution(p.chainConfig(), block.Header()); err != nil {
+		return nil, err
+	}
 	reason := sequentialExecutionReason(block, p.chainConfig(), statedb.Witness() != nil, cfg.Tracer != nil, cfg.DisableParallelExecution)
 	if reason == nil {
 		log.Debug("Executing block", "number", block.NumberU64(), "hash", block.Hash(), "path", "parallel")
@@ -104,8 +108,10 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	}
 	// CHANGE(taiko): initialize zk gas meter for Unzen blocks.
 	// Must be set before NewEVM since it copies cfg by value.
-	if config.IsUnzen(header.Time) {
+	if config.HasZkGas(header.Time) {
 		cfg.ZkGasMeter = vm.NewZkGasMeter(&vm.UnzenZkGasSchedule)
+	}
+	if config.IsUnzen(header.Time) {
 		// CHANGE(taiko): Unzen imported blocks must not contain blob transactions.
 		for i, tx := range block.Transactions() {
 			if tx.Type() == types.BlobTxType {
@@ -141,7 +147,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		// user transactions. Its preconfirmation ingress also validates the anchor.
 		// This flag relies on that ordering contract; it does not authenticate an
 		// arbitrary imported transaction as an anchor.
-		if i == 0 && config.Taiko {
+		if i == 0 && config.HasAnchorTx(header.Time) {
 			if err := tx.MarkAsAnchor(); err != nil {
 				return nil, err
 			}
@@ -151,11 +157,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 		}
 		// CHANGE(taiko): decode the basefeeSharingPctg config from the extradata.
-		if config.IsShasta(header.Time) {
-			msg.BasefeeSharingPctg = DecodeShastaBasefeeSharingPctg(header.Extra)
-		} else if config.IsOntake(block.Number()) {
-			msg.BasefeeSharingPctg = DecodeOntakeExtraData(header.Extra)
-		}
+		SetBasefeeSharingPctg(msg, config, header)
 		statedb.SetTxContext(tx.Hash(), i, uint32(i+1))
 
 		// CHANGE(taiko): reset in-flight zk gas before each transaction.
@@ -275,6 +277,10 @@ func PreExecution(ctx context.Context, beaconRoot *common.Hash, parent *types.He
 	// EIP-2935
 	if config.IsPrague(number, time) {
 		ProcessParentBlockHash(parent.Hash(), evm, blockAccessList)
+	}
+	// CHANGE(taiko): every Etna block except the genesis calls EtnaStaking first.
+	if config.Taiko && config.IsEtna(time) {
+		ProcessEtnaBlockStart(evm, blockAccessList)
 	}
 	return blockAccessList
 }
@@ -491,7 +497,9 @@ func deriveFullReceipt(receipt *types.Receipt, evm *vm.EVM, statedb *state.State
 		receipt.ContractAddress = crypto.CreateAddress(evm.TxContext.Origin, tx.Nonce())
 	}
 
-	logIndex := statedb.LogCount() - uint(len(receipt.Logs))
+	// CHANGE(taiko): the Etna block-start call runs outside any transaction and
+	// may emit logs. They belong to no receipt, so they take no log index.
+	logIndex := statedb.LogCount() - uint(len(receipt.Logs)) - uint(len(statedb.GetLogs(common.Hash{})))
 	for i, log := range receipt.Logs {
 		log.TxHash = receipt.TxHash
 		log.TxIndex = uint(statedb.TxIndex())
@@ -515,11 +523,7 @@ func ApplyTransaction(ctx context.Context, evm *vm.EVM, gp *GasPool, statedb *st
 		return nil, nil, err
 	}
 	// CHANGE(taiko): decode the basefeeSharingPctg config from the extradata.
-	if evm.ChainConfig().IsShasta(header.Time) {
-		msg.BasefeeSharingPctg = DecodeShastaBasefeeSharingPctg(header.Extra)
-	} else if evm.ChainConfig().IsOntake(header.Number) {
-		msg.BasefeeSharingPctg = DecodeOntakeExtraData(header.Extra)
-	}
+	SetBasefeeSharingPctg(msg, evm.ChainConfig(), header)
 	// Create a new context to be used in the EVM environment
 	return ApplyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, common.Hash{}, header.Time, tx, evm)
 }
@@ -543,7 +547,9 @@ func systemCallGasBudget(evm *vm.EVM) (gasLimit uint64, gasBudget vm.GasBudget) 
 	// CHANGE(taiko): observe the reference client's system-call gas limit. The
 	// limit maps to the execution-gas dimension of the budget.
 	gasLimit = systemCallGasLimit(evm.ChainConfig())
-	if !evm.GetRules().IsAmsterdam {
+	// CHANGE(taiko): the reference client keeps the same limit at Etna and draws
+	// state gas from it too.
+	if !evm.GetRules().IsAmsterdam || evm.ChainConfig().Taiko {
 		gasBudget = vm.NewGasBudget(gasLimit, 0)
 	} else {
 		// SYSTEM_MAX_SSTORES_PER_CALL = 16 is the upper bound on the number of

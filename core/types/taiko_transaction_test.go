@@ -9,6 +9,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
+
+	"github.com/holiman/uint256"
 )
 
 // TestDecodeTaikoTxList pins that a transaction whose chain ID or signature
@@ -179,5 +181,89 @@ func TestDecodeTaikoTxList(t *testing.T) {
 				t.Fatal("a whole-list decode accepts the input")
 			}
 		})
+	}
+}
+
+// TestDecodeEtnaTxList pins the values that make a list for an Etna block invalid as
+// a whole although this package's transaction types can hold them.
+func TestDecodeEtnaTxList(t *testing.T) {
+	var (
+		bits = func(n uint) *big.Int { return new(big.Int).Lsh(common.Big1, n) }
+		max  = func(n uint) *big.Int { return new(big.Int).Sub(bits(n), common.Big1) }
+		u256 = func(n uint) *uint256.Int { return uint256.MustFromBig(bits(n)) }
+
+		dynamic = func(edit func(tx *DynamicFeeTx)) *Transaction {
+			tx := &DynamicFeeTx{
+				ChainID: big.NewInt(167001), GasTipCap: common.Big1, GasFeeCap: common.Big2, Gas: 21000, To: new(common.Address),
+				Value: common.Big3, V: common.Big1, R: common.Big1, S: common.Big1,
+			}
+			if edit != nil {
+				edit(tx)
+			}
+			return NewTx(tx)
+		}
+		legacy = func(v *big.Int) *Transaction {
+			return NewTx(&LegacyTx{GasPrice: common.Big1, Gas: 21000, To: new(common.Address), V: v, R: common.Big1, S: common.Big1})
+		}
+		blob = func(edit func(tx *BlobTx)) *Transaction {
+			tx := &BlobTx{ChainID: uint256.NewInt(1), BlobHashes: []common.Hash{{1}}, V: uint256.NewInt(1), R: uint256.NewInt(1), S: uint256.NewInt(1)}
+			if edit != nil {
+				edit(tx)
+			}
+			return NewTx(tx)
+		}
+		// The largest V whose chain id has 64 bits.
+		widestV = new(big.Int).Add(new(big.Int).Mul(max(64), common.Big2), big.NewInt(36))
+	)
+	for _, tt := range []struct {
+		name string
+		tx   *Transaction
+		ok   bool
+	}{
+		{"dynamic fee", dynamic(nil), true},
+		{"largest values", dynamic(func(tx *DynamicFeeTx) {
+			tx.ChainID, tx.GasTipCap, tx.GasFeeCap, tx.Value = max(64), max(128), max(128), max(256)
+			tx.V, tx.R, tx.S = common.Big0, max(256), max(256)
+		}), true},
+		{"chain id above 64 bits", dynamic(func(tx *DynamicFeeTx) { tx.ChainID = bits(64) }), false},
+		{"tip above 128 bits", dynamic(func(tx *DynamicFeeTx) { tx.GasTipCap = bits(128) }), false},
+		{"fee cap above 128 bits", dynamic(func(tx *DynamicFeeTx) { tx.GasFeeCap = bits(128) }), false},
+		{"value above 256 bits", dynamic(func(tx *DynamicFeeTx) { tx.Value = bits(256) }), false},
+		{"y parity 2", dynamic(func(tx *DynamicFeeTx) { tx.V = common.Big2 }), false},
+		{"unprotected V 27", legacy(big.NewInt(27)), true},
+		{"unprotected V 28", legacy(big.NewInt(28)), true},
+		{"V 0", legacy(common.Big0), false},
+		{"V 26", legacy(big.NewInt(26)), false},
+		{"V 29", legacy(big.NewInt(29)), false},
+		{"V 34", legacy(big.NewInt(34)), false},
+		{"protected V of chain 0", legacy(big.NewInt(35)), true},
+		{"widest protected V", legacy(widestV), true},
+		{"protected V above 64 bits", legacy(new(big.Int).Add(widestV, common.Big1)), false},
+		{"blob", blob(nil), true},
+		{"blob fee above 128 bits", blob(func(tx *BlobTx) { tx.BlobFeeCap = u256(128) }), false},
+		{"blob with a sidecar", blob(func(tx *BlobTx) { tx.Sidecar = &BlobTxSidecar{} }), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			enc, err := rlp.EncodeToBytes(Transactions{dynamic(nil), tt.tx})
+			if err != nil {
+				t.Fatal(err)
+			}
+			txs, err := DecodeEtnaTxList(enc)
+			if tt.ok != (err == nil) {
+				t.Fatalf("error %v, want accepted: %v", err, tt.ok)
+			}
+			if tt.ok && (len(txs) != 2 || txs[1].Hash() != tt.tx.Hash()) {
+				t.Errorf("decoded %v", txs)
+			}
+		})
+	}
+	// An empty list is one without transactions, not a missing one.
+	if txs, err := DecodeEtnaTxList([]byte{0xc0}); err != nil || txs == nil || len(txs) != 0 {
+		t.Errorf("empty list: %v, error %v", txs, err)
+	}
+	for _, enc := range [][]byte{nil, {}, {0x80}, {0xc1}, {0xc0, 0x00}, {0xc1, 0x05}} {
+		if _, err := DecodeEtnaTxList(enc); err == nil {
+			t.Errorf("list %x is accepted", enc)
+		}
 	}
 }

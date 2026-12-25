@@ -93,7 +93,8 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 			return err
 		}
 	}
-	if err := core.CheckGasLimitCap(tx.Gas(), rules); err != nil {
+	// CHANGE(taiko): Etna has no total cap, only the block gas limit.
+	if err := core.CheckGasLimitCap(tx.Gas(), rules); err != nil && !opts.Config.IsEtna(head.Time) {
 		return err
 	}
 	// Transactions can't be negative. This may never happen using RLP decoded

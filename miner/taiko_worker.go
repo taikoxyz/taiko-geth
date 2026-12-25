@@ -231,7 +231,7 @@ func (w *Miner) sealBlockWith(
 	}
 
 	if w.chainConfig.IsShasta(timestamp) {
-		baseFeePerGas = misc.CalcEIP4396BaseFee(w.chainConfig, parent, parentBlockTime)
+		baseFeePerGas = misc.CalcEIP4396BaseFee(w.chainConfig, parent, parentBlockTime, timestamp)
 	}
 
 	params := &generateParams{

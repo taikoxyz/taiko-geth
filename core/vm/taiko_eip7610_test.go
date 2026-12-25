@@ -83,12 +83,14 @@ func (r *storageRootReadRecorder) GetStorageRoot(addr common.Address) common.Has
 }
 
 // TestCreateStorageCollisionIsTaikoOnly pins the gate on the storage rule:
-// on a non-Taiko chain, CREATE onto an address with storage succeeds and never
-// reads the storage root, as upstream does. On a Taiko chain the same CREATE
-// reads it and fails with ErrContractAddressCollision.
+// on a non-Taiko chain and in an Etna block, CREATE onto an address with storage
+// succeeds and never reads the storage root, as upstream does. On a Taiko chain
+// before Etna the same CREATE reads it and fails with ErrContractAddressCollision.
 func TestCreateStorageCollisionIsTaikoOnly(t *testing.T) {
 	caller := common.HexToAddress("0x000000000000000000000000000000000000ca11")
 	target := crypto.CreateAddress(caller, 0)
+	etna := newTaikoUnzenTestConfig()
+	etna.EtnaTime, etna.AmsterdamTime = new(uint64), new(uint64)
 
 	for _, tt := range []struct {
 		name      string
@@ -98,6 +100,7 @@ func TestCreateStorageCollisionIsTaikoOnly(t *testing.T) {
 	}{
 		{name: "non-taiko", config: params.MergedTestChainConfig, wantErr: nil, wantReads: 0},
 		{name: "taiko", config: newTaikoUnzenTestConfig(), wantErr: ErrContractAddressCollision, wantReads: 1},
+		{name: "etna", config: etna, wantErr: nil, wantReads: 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			inner, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
@@ -112,9 +115,11 @@ func TestCreateStorageCollisionIsTaikoOnly(t *testing.T) {
 				BlockNumber: big.NewInt(1),
 				Time:        1,
 				Random:      &common.Hash{},
+
+				CostPerStateByte: params.CostPerStateByte,
 			}, statedb, tt.config, Config{})
 
-			_, addr, _, err := evm.Create(caller, []byte{byte(STOP)}, NewGasBudget(100_000, 0), new(uint256.Int))
+			_, addr, _, err := evm.Create(caller, []byte{byte(STOP)}, NewGasBudget(1_000_000, 0), new(uint256.Int))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Create err = %v, want %v", err, tt.wantErr)
 			}

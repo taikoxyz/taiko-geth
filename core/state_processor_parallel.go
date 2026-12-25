@@ -190,6 +190,10 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		stateHash  time.Duration
 	)
 	// Post-execution state root, computed concurrently with execution.
+	//
+	// CHANGE(taiko): the rules are taken from the header up front, the Taiko engine
+	// writes to it in Finalize while the root is still being computed.
+	rules := config.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
 	var wg errgroup.Group
 	wg.Go(func() error {
 		start := time.Now()
@@ -199,7 +203,7 @@ func (p *StateProcessor) processParallel(ctx context.Context, block *types.Block
 		stateApply = time.Since(start)
 
 		start = time.Now()
-		statedb.IntermediateRoot(config.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time))
+		statedb.IntermediateRoot(rules)
 		stateHash = time.Since(start)
 		return statedb.Error()
 	})

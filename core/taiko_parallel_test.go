@@ -14,14 +14,13 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
-// TestTaikoNeverUsesParallelExecution pins that a Taiko block never takes the
-// BAL-driven parallel processor. That path carries none of the Taiko hooks in
-// StateProcessor.Process (anchor marking, basefee sharing, zk gas metering and
-// truncation, the Unzen post-checks), so a Taiko block on it would be executed
-// with different semantics. The dispatch is Amsterdam-gated and no Taiko network
-// schedules Amsterdam; if one ever does, this test fails and the dispatch needs a
-// Taiko guard.
-func TestTaikoNeverUsesParallelExecution(t *testing.T) {
+// TestTaikoParallelExecutionOnlyFromEtna pins that a Taiko block before Etna never
+// takes the BAL-driven parallel processor. That path carries none of the Taiko
+// hooks in StateProcessor.Process (anchor marking, basefee sharing, zk gas metering
+// and truncation, the Unzen post-checks), so such a block would be executed with
+// different semantics. Etna blocks need none of them. The dispatch is
+// Amsterdam-gated, and Amsterdam only activates together with Etna.
+func TestTaikoParallelExecutionOnlyFromEtna(t *testing.T) {
 	const blockTime = uint64(2_000_000_000) // past Unzen on every Taiko network
 
 	// The access list is the other half of the dispatch condition, so the block
@@ -56,12 +55,11 @@ func TestTaikoNeverUsesParallelExecution(t *testing.T) {
 		})
 	}
 
-	// Control: the same block on an Amsterdam config does take the parallel
-	// path, so the checks above are not passing for a reason other than the
-	// fork gate.
-	amsterdam := *unzenTestChainConfig(t)
-	amsterdam.AmsterdamTime = new(uint64)
-	if !supportsParallelExecution(block, &amsterdam, false, false, false) {
-		t.Fatal("control: Amsterdam block with an access list did not select the parallel path")
+	// The same block of an Etna chain does take the parallel path, so the checks
+	// above are not passing for a reason other than the fork gate.
+	etna := *unzenTestChainConfig(t)
+	etna.AmsterdamTime, etna.EtnaTime = new(uint64), new(uint64)
+	if !supportsParallelExecution(block, &etna, false, false, false) {
+		t.Fatal("Etna block with an access list did not select the parallel path")
 	}
 }
