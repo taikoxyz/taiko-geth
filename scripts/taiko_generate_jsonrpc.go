@@ -108,31 +108,6 @@ func exprToString(expr ast.Expr) string {
 	}
 }
 
-func generateReturnSchema(goType reflect.Type) map[string]interface{} {
-	switch goType.Kind() {
-	case reflect.Pointer:
-		return map[string]interface{}{
-			"$ref": "#/definitions/" + goType.String(),
-		}
-	case reflect.Slice:
-		elem := goType.Elem()
-		if elem.Kind() == reflect.Pointer {
-			return map[string]interface{}{
-				"type": "array",
-				"items": map[string]interface{}{
-					"$ref": "#/definitions/" + elem.String(),
-				},
-			}
-		}
-		return map[string]interface{}{
-			"type":  "array",
-			"items": generateTypeRef(elem),
-		}
-	default:
-		return generateTypeRef(goType)
-	}
-}
-
 func generateTypeRef(goType reflect.Type) map[string]interface{} {
 	switch goType.Kind() {
 	case reflect.Pointer:
@@ -236,7 +211,7 @@ func extractMethods(obj interface{}, prefix string, paramMapping map[string][]st
 		var resultType map[string]interface{}
 		if m.Type.NumOut() > 0 {
 			out := m.Type.Out(0)
-			resultType = generateReturnSchema(out)
+			resultType = generateTypeRef(out)
 		}
 
 		description := fmt.Sprintf("Invokes the %s method on %s", m.Name, recName)
