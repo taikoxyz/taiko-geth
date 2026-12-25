@@ -958,6 +958,38 @@ func TestBuildTxListWitnessSkipsOversizedInitcodeTx(t *testing.T) {
 	}
 }
 
+// TestBuildTxListWitnessSkipsNumbersAbove256Bits: block building drops a
+// transaction with such a value or fee, so the replay skips it.
+func TestBuildTxListWitnessSkipsNumbersAbove256Bits(t *testing.T) {
+	bc, blocks, key := newTxListWitnessChain(t, witnessChainConfig{blocks: 1, transferTxs: 1})
+	block := blocks[0]
+
+	tooBig := new(big.Int).Lsh(common.Big1, 256)
+	for name, change := range map[string]func(*types.DynamicFeeTx){
+		"value":   func(tx *types.DynamicFeeTx) { tx.Value = tooBig },
+		"fee cap": func(tx *types.DynamicFeeTx) { tx.GasFeeCap = tooBig },
+		"tip cap": func(tx *types.DynamicFeeTx) { tx.GasTipCap = tooBig },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := &types.DynamicFeeTx{
+				ChainID: bc.Config().ChainID, Nonce: 1, GasTipCap: common.Big0,
+				GasFeeCap: block.BaseFee(), Gas: 100_000, To: &common.Address{1}, Value: common.Big0,
+			}
+			change(tx)
+			wide := types.MustSignNewTx(key, types.LatestSigner(bc.Config()), tx)
+
+			first, second := block.Transactions()[0], block.Transactions()[1]
+			_, committed, err := buildTxListWitness(bc, block, types.Transactions{first, wide, second}, txListWitnessOptions{})
+			if err != nil {
+				t.Fatalf("buildTxListWitness: %v", err)
+			}
+			if len(committed) != 2 || committed[0] != first || committed[1] != second {
+				t.Fatalf("committed %d transactions, want the first and the last one", len(committed))
+			}
+		})
+	}
+}
+
 // TestExecutionWitnessForTxListDropsUnrecoverableSigner: a transaction whose
 // signature cannot be recovered is dropped at decode time, before list
 // positions are assigned — the request must succeed with the remaining

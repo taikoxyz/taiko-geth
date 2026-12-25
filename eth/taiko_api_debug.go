@@ -246,14 +246,10 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 
 		msg, err := core.TransactionToMessage(tx, msgSigner, header.BaseFee)
 		if err != nil {
-			// Fork-gated transaction types surface here; the reference EVM
-			// rejects them at validation, which its replay treats like any
-			// other recoverable failure.
+			// Only the transaction itself can fail to convert, by a fork-gated
+			// type or a number above 256 bits. Block building drops it as well.
 			if isFirst {
 				return nil, nil, fmt.Errorf("transaction at index 0 failed: %w", err)
-			}
-			if !isRecoverableNonAnchorTxError(err) {
-				return nil, nil, fmt.Errorf("non-anchor transaction at index %d failed: %w", i, err)
 			}
 			continue
 		}
