@@ -18,7 +18,6 @@ package eth
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
 
@@ -114,8 +113,7 @@ func serviceNonContiguousBlockHeaderQuery(chain *core.BlockChain, query *GetBloc
 				next    = current + query.Skip + 1
 			)
 			if next <= current {
-				infos, _ := json.MarshalIndent(peer.Peer.Info(), "", "  ")
-				peer.Log().Warn("GetBlockHeaders skip overflow attack", "current", current, "skip", query.Skip, "next", next, "attacker", infos)
+				peer.Log().Warn("GetBlockHeaders skip overflow attack", "current", current, "skip", query.Skip, "next", next)
 				unknown = true
 			} else {
 				if header := chain.GetHeaderByNumber(next); header != nil {
@@ -323,7 +321,7 @@ func serviceGetReceiptsQuery70(chain *core.BlockChain, query GetReceiptsRequest,
 		if body == nil {
 			break
 		}
-		q := receiptQueryParams{sizeLimit: uint64(maxPacketSize - bytes)}
+		q := receiptQueryParams{sizeLimit: uint64(maxPacketSize - receiptsEnvelopeReserve - bytes)}
 		if i == 0 {
 			q.firstIndex = firstBlockReceiptIndex
 		}
@@ -574,7 +572,6 @@ func handleReceipts70(backend Backend, msg Decoder, peer *Peer) error {
 	if complete := peer.flushReceipts(res.RequestId); complete != nil {
 		receiptLists = complete
 	}
-
 	return dispatchReceipts(res.RequestId, receiptLists, peer)
 }
 
@@ -771,20 +768,13 @@ func answerGetCells(backend Backend, query GetCellsRequest) ([]common.Hash, [][]
 					skip = true
 					break
 				}
+				flat = append(flat, *c)
 			}
 			if skip {
 				break
 			}
 		}
-		if skip {
-			continue
-		}
-		for i := range blobCells[0] {
-			for _, bc := range blobCells {
-				flat = append(flat, *bc[i])
-			}
-		}
-		if len(flat) == 0 {
+		if skip || len(flat) == 0 {
 			continue
 		}
 		hashes = append(hashes, hash)

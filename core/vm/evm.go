@@ -75,10 +75,9 @@ type BlockContext struct {
 // All fields can change between transactions.
 type TxContext struct {
 	// Message information
-	Origin       common.Address      // Provides information for ORIGIN
-	GasPrice     *uint256.Int        // Provides information for GASPRICE (and is used to zero the basefee if NoBaseFee is set)
-	BlobHashes   []common.Hash       // Provides information for BLOBHASH
-	AccessEvents *state.AccessEvents // Capture all state accesses for this tx
+	Origin     common.Address // Provides information for ORIGIN
+	GasPrice   *uint256.Int   // Provides information for GASPRICE (and is used to zero the basefee if NoBaseFee is set)
+	BlobHashes []common.Hash  // Provides information for BLOBHASH
 }
 
 // EVM is the Ethereum Virtual Machine base object and provides
@@ -174,9 +173,6 @@ func NewEVM(blockCtx BlockContext, statedb StateDB, chainConfig *params.ChainCon
 		evm.table = &amsterdamInstructionSet
 	case evm.chainRules.IsOsaka:
 		evm.table = &osakaInstructionSet
-	case evm.chainRules.IsUBT:
-		// TODO replace with proper instruction set when fork is specified
-		evm.table = &verkleInstructionSet
 	case evm.chainRules.IsPrague:
 		evm.table = &pragueInstructionSet
 	case evm.chainRules.IsCancun:
@@ -305,9 +301,6 @@ func (evm *EVM) SetStateDB(statedb *state.StateDB) {
 // SetTxContext resets the EVM with a new transaction context.
 // This is not threadsafe and should only be done very cautiously.
 func (evm *EVM) SetTxContext(txCtx TxContext) {
-	if evm.chainRules.IsEIP4762 {
-		txCtx.AccessEvents = state.NewAccessEvents()
-	}
 	evm.TxContext = txCtx
 
 	// Reset the per-tx jumpdest map
@@ -366,21 +359,6 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 	snapshot := evm.StateDB.Snapshot()
 	p, isPrecompile := evm.precompile(addr)
 	if !evm.StateDB.Exist(addr) {
-		if !isPrecompile && evm.chainRules.IsEIP4762 && !isSystemCall(caller) {
-			// Add proof of absence to witness
-			// At this point, the read costs have already been charged, either because this
-			// is a direct tx call, in which case it's covered by the intrinsic gas, or because
-			// of a CALL instruction, in which case BASIC_DATA has been added to the access
-			// list in write mode. If there is enough gas paying for the addition of the code
-			// hash leaf to the access list, then account creation will proceed unimpaired.
-			// Thus, only pay for the creation of the code hash leaf here.
-			wgas := evm.AccessEvents.CodeHashGas(addr, true, gas.ExecutionGas, false)
-			if _, ok := gas.ChargeExecution(wgas); !ok {
-				evm.StateDB.RevertToSnapshot(snapshot)
-				return nil, gas.ExitHalt(), ErrOutOfGas
-			}
-		}
-
 		if !isPrecompile && evm.chainRules.IsEIP158 && value.IsZero() {
 			// Calling a non-existing account, don't do anything.
 			return nil, gas, nil
@@ -685,6 +663,48 @@ func (evm *EVM) createFramePreCheck(caller common.Address, value *uint256.Int) e
 	return nil
 }
 
+// pendingAccountCreation returns the account-creation state gas the CREATE or
+// CREATE2 about to run will charge, for the opcode hook, which fires before the
+// opcode executes. The destination is read under the same conditions as in
+// opCreate*, after the opcode's gas is charged and the precheck passed, so the
+// block access list records the same access whether tracing or not.
+func (evm *EVM) pendingAccountCreation(op OpCode, scope *ScopeContext) uint64 {
+	if !evm.chainRules.IsAmsterdam {
+		return 0
+	}
+	var (
+		stack  = scope.Stack
+		caller = scope.Contract.Address()
+	)
+	if evm.createFramePreCheck(caller, stack.peek()) != nil {
+		return 0
+	}
+	var address common.Address
+	if op == CREATE {
+		address = crypto.CreateAddress(caller, evm.StateDB.GetNonce(caller))
+	} else {
+		// Memory is expanded after the hook, so the initcode may extend past
+		// it; the missing tail reads as zeros.
+		var (
+			offset, size = stack.back(1).Uint64(), stack.back(2).Uint64()
+			initcode     []byte
+		)
+		if end := offset + size; end <= uint64(scope.Memory.Len()) {
+			initcode = scope.Memory.GetPtr(offset, size)
+		} else {
+			initcode = make([]byte, size)
+			if offset < uint64(scope.Memory.Len()) {
+				copy(initcode, scope.Memory.GetPtr(offset, uint64(scope.Memory.Len())-offset))
+			}
+		}
+		address = crypto.CreateAddress2(caller, stack.back(3).Bytes32(), crypto.Keccak256(initcode))
+	}
+	if !evm.StateDB.Empty(address) {
+		return 0
+	}
+	return params.AccountCreationSize * evm.Context.CostPerStateByte
+}
+
 // chargeAccountCreation runs the create-frame precheck and charges the
 // account-creation state gas since Amsterdam, before the 63/64ths split.
 //
@@ -750,18 +770,6 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 	// Increment the caller's nonce after passing all validations
 	evm.StateDB.SetNonce(caller, evm.StateDB.GetNonce(caller)+1, tracing.NonceChangeContractCreator)
 
-	// Charge the contract creation init gas in verkle mode
-	if evm.chainRules.IsEIP4762 {
-		statelessGas := evm.AccessEvents.ContractCreatePreCheckGas(address, gas.ExecutionGas)
-		prior, ok := gas.Charge(GasCosts{ExecutionGas: statelessGas})
-		if !ok {
-			return nil, common.Address{}, gas.ExitHalt(), ErrOutOfGas
-		}
-		if evm.Config.Tracer.HasGasHook() {
-			evm.Config.Tracer.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeWitnessContractCollisionCheck)
-		}
-	}
-
 	// We add this to the access list _before_ taking a snapshot. Even if the
 	// creation fails, the access-list change should not be rolled back.
 	if evm.chainRules.IsEIP2929 {
@@ -800,17 +808,6 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 
 	if evm.chainRules.IsEIP158 {
 		evm.StateDB.SetNonce(address, 1, tracing.NonceChangeNewContract)
-	}
-	// Charge the contract creation init gas in verkle mode
-	if evm.chainRules.IsEIP4762 {
-		consumed, wanted := evm.AccessEvents.ContractCreateInitGas(address, gas.ExecutionGas)
-		if consumed < wanted {
-			return nil, common.Address{}, gas.ExitHalt(), ErrOutOfGas
-		}
-		prior, _ := gas.Charge(GasCosts{ExecutionGas: consumed})
-		if evm.Config.Tracer.HasGasHook() {
-			evm.Config.Tracer.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeWitnessContractInit)
-		}
 	}
 	evm.Context.Transfer(evm.StateDB, caller, address, value, &evm.chainRules)
 
@@ -851,16 +848,7 @@ func (evm *EVM) initNewContract(contract *Contract, address common.Address) ([]b
 	if len(ret) >= 1 && ret[0] == 0xEF && evm.chainRules.IsLondon {
 		return ret, ErrInvalidCode
 	}
-	if evm.chainRules.IsEIP4762 {
-		consumed, wanted := evm.AccessEvents.CodeChunksRangeGas(address, 0, uint64(len(ret)), uint64(len(ret)), true, contract.Gas.ExecutionGas)
-		contract.chargeExecution(consumed, evm.Config.Tracer, tracing.GasChangeWitnessCodeChunk)
-		if len(ret) > 0 && (consumed < wanted) {
-			return ret, ErrCodeStoreOutOfGas
-		}
-		if err := CheckMaxCodeSize(&evm.chainRules, uint64(len(ret))); err != nil {
-			return ret, err
-		}
-	} else if evm.chainRules.IsAmsterdam {
+	if evm.chainRules.IsAmsterdam {
 		// Check max code size BEFORE charging gas so over-max code
 		// does not consume state gas (which would inflate tx_state).
 		if err := CheckMaxCodeSize(&evm.chainRules, uint64(len(ret))); err != nil {
@@ -907,14 +895,14 @@ func (evm *EVM) Create2(caller common.Address, code []byte, gas GasBudget, endow
 	return evm.create(caller, code, gas, endowment, contractAddr, CREATE2)
 }
 
-// resolveCode returns the code associated with the provided account. After
-// Prague, it can also resolve code pointed to by a delegation designator.
+// resolveCode returns the code associated with the account. It follows
+// EIP-7702 delegations from Prague and EIP-7851 delegations from Bogota.
 func (evm *EVM) resolveCode(addr common.Address) []byte {
 	code := evm.StateDB.GetCode(addr)
 	if !evm.chainRules.IsPrague {
 		return code
 	}
-	if target, ok := types.ParseDelegation(code); ok {
+	if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); ok {
 		// Note we only follow one level of delegation.
 		return evm.StateDB.GetCode(target)
 	}
@@ -928,7 +916,7 @@ func (evm *EVM) resolveCode(addr common.Address) []byte {
 func (evm *EVM) resolveCodeHash(addr common.Address) common.Hash {
 	if evm.chainRules.IsPrague {
 		code := evm.StateDB.GetCode(addr)
-		if target, ok := types.ParseDelegation(code); ok {
+		if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); ok {
 			// Note we only follow one level of delegation.
 			return evm.StateDB.GetCodeHash(target)
 		}
@@ -959,7 +947,11 @@ func (evm *EVM) captureEnd(depth int, startGas GasBudget, leftOverGas GasBudget,
 	if !evm.chainRules.IsHomestead && errors.Is(err, ErrCodeStoreOutOfGas) {
 		reverted = false
 	}
-	tracer.EmitExit(depth, ret, startGas.AsTracing(), leftOverGas.AsTracing(), VMErrorFromErr(err), reverted)
+	usage := tracing.FrameGasUsage{
+		Execution: leftOverGas.UsedExecutionGas,
+		State:     leftOverGas.UsedStateGas,
+	}
+	tracer.EmitExit(depth, ret, startGas.AsTracing(), leftOverGas.AsTracing(), usage, VMErrorFromErr(err), reverted)
 }
 
 // GetVMContext provides context about the block being executed as well as state
@@ -977,6 +969,7 @@ func (evm *EVM) GetVMContext() *tracing.VMContext {
 		Time:        evm.Context.Time,
 		Random:      evm.Context.Random,
 		BaseFee:     evm.Context.BaseFee,
+		Rules:       evm.chainRules,
 		StateDB:     statedb,
 	}
 }

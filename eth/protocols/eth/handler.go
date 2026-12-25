@@ -40,6 +40,10 @@ const (
 	// Any packet exceeding this limit must be rejected.
 	maxPacketSize = 10 * 1024 * 1024
 
+	// receiptsEnvelopeReserve is the space reserved from maxPacketSize for the
+	// receipts packet envelope.
+	receiptsEnvelopeReserve = 32
+
 	// maxHeadersServe is the maximum number of block headers to serve. This number
 	// is there to limit the number of disk lookups.
 	maxHeadersServe = 1024
@@ -107,10 +111,13 @@ type Backend interface {
 type BlobPool interface {
 	// GetBlobHashes returns the blob versioned hashes for a given transaction hash.
 	GetBlobHashes(hash common.Hash) []common.Hash
+
 	// GetBlobCells retrieves cells and proofs for given versioned blob hashes filtered by the custody bitmap.
 	GetBlobCells(vhashes []common.Hash, mask types.CustodyBitmap) ([][]*kzg4844.Cell, [][]*kzg4844.Proof, error)
+
 	// GetCustody returns the custody bitmap for a given transaction hash.
 	GetCustody(hash common.Hash) *types.CustodyBitmap
+
 	// Has returns whether the blob pool contains a transaction with the given hash.
 	Has(hash common.Hash) bool
 }

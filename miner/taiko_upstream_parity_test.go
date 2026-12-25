@@ -805,7 +805,7 @@ func checkParityG3(t *testing.T, chain *core.BlockChain, blocks []*types.Block) 
 		}
 	}
 
-	if got := statedb.GetCode(parityAuthorityAddress); !reflect.DeepEqual(got, types.AddressToDelegation(parityLoggerAddress)) {
+	if got := statedb.GetCode(parityAuthorityAddress); !reflect.DeepEqual(got, types.AddressToEIP7702Delegation(parityLoggerAddress)) {
 		t.Fatalf("authority code = %x, want a delegation to %v", got, parityLoggerAddress)
 	}
 	if got := statedb.GetState(parityAuthorityAddress, common.Hash{}); got != common.BigToHash(big.NewInt(0x2a)) {

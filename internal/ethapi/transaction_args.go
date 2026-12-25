@@ -142,6 +142,11 @@ func (args *TransactionArgs) setDefaults(ctx context.Context, b Backend, config 
 			return errors.New(`authorizationList provided for contract creation, but "to" field is missing`)
 		}
 	}
+	for i, auth := range args.AuthorizationList {
+		if auth.V > 1 {
+			return fmt.Errorf("authorization %d: %w", i, types.ErrInvalidYParity)
+		}
+	}
 
 	if args.Gas == nil {
 		// These fields are immutable during the estimation, safe to
@@ -200,6 +205,9 @@ func (args *TransactionArgs) setFeeDefaults(ctx context.Context, b Backend, head
 	// silently dropping the authorization list in ToTransaction.
 	if args.GasPrice != nil && args.AuthorizationList != nil {
 		return errors.New("both gasPrice and authorizationList specified")
+	}
+	if args.GasPrice != nil && args.BlobHashes != nil {
+		return errors.New("both gasPrice and blobVersionedHashes specified")
 	}
 	// If the tx has completely specified a fee mechanism, no default is needed.
 	// This allows users who are not yet synced past London to get defaults for

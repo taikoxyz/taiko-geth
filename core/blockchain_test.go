@@ -163,12 +163,12 @@ func testBlockChainImport(chain types.Blocks, blockchain *BlockChain) error {
 		if err != nil {
 			return err
 		}
-		res, err := blockchain.processor.Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil)
+		res, err := blockchain.processor.Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil, nil)
 		if err != nil {
 			blockchain.reportBadBlock(block, res, err)
 			return err
 		}
-		err = blockchain.validator.ValidateState(block, statedb, res, false)
+		err = blockchain.validator.ValidateState(block, statedb, res, false, nil)
 		if err != nil {
 			blockchain.reportBadBlock(block, res, err)
 			return err
@@ -4175,11 +4175,11 @@ func TestEIP7702(t *testing.T) {
 
 	// Verify delegation designations were deployed.
 	state, _ := chain.State()
-	code, want := state.GetCode(addr1), types.AddressToDelegation(auth1.Address)
+	code, want := state.GetCode(addr1), types.AddressToEIP7702Delegation(auth1.Address)
 	if !bytes.Equal(code, want) {
 		t.Fatalf("addr1 code incorrect: got %s, want %s", common.Bytes2Hex(code), common.Bytes2Hex(want))
 	}
-	code, want = state.GetCode(addr2), types.AddressToDelegation(auth2.Address)
+	code, want = state.GetCode(addr2), types.AddressToEIP7702Delegation(auth2.Address)
 	if !bytes.Equal(code, want) {
 		t.Fatalf("addr2 code incorrect: got %s, want %s", common.Bytes2Hex(code), common.Bytes2Hex(want))
 	}

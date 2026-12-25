@@ -364,6 +364,12 @@ func (f *BlobFetcher) loop() {
 				if _, ok := f.full[hash]; !ok {
 					if _, ok := f.partial[hash]; !ok {
 						// Not decided yet
+						//
+						// Fetching process will only start when an announcement
+						// has the full cell set.
+						if ann.cells != types.CustodyBitmapAll {
+							continue
+						}
 						var randomValue int
 						if f.rand == nil {
 							randomValue = rand.Intn(100)
@@ -565,6 +571,15 @@ func (f *BlobFetcher) loop() {
 					break
 				}
 			}
+			if request == nil && len(delivery.txs) == 0 {
+				for i, req := range f.requests[delivery.origin] {
+					if req.cells == delivery.cellBitmap {
+						request = req
+						requestId = i
+						break
+					}
+				}
+			}
 			if request == nil {
 				// peer sent cells not requested. ignore
 				break
@@ -668,6 +683,12 @@ func (f *BlobFetcher) loop() {
 					}
 				}
 			}
+			for _, hash := range request.txs {
+				if f.fetches[hash] != nil && !f.recoverable(hash) {
+					f.discard(hash)
+				}
+			}
+
 			// Something was delivered, try to reschedule requests
 			f.scheduleFetches(timeoutTimer, timeoutTrigger, nil) // Partial delivery may enable others to deliver too
 
@@ -689,16 +710,20 @@ func (f *BlobFetcher) loop() {
 				}
 			}
 			// Clean up general announcement tracking
-			if _, ok := f.announces[drop.peer]; ok {
-				for hash := range f.announces[drop.peer] {
+			if anns, ok := f.announces[drop.peer]; ok {
+				delete(f.announces, drop.peer)
+				for hash := range anns {
 					delete(f.alternates[hash], drop.peer)
 					if len(f.alternates[hash]) == 0 {
 						delete(f.alternates, hash)
 					}
+					// Forget the tx if it is not being fetched and nobody
+					// announces it any more.
+					if f.fetches[hash] == nil && !f.announced(hash) {
+						f.discard(hash)
+					}
 				}
-				delete(f.announces, drop.peer)
 			}
-			delete(f.announces, drop.peer)
 
 			// Clean up any active requests
 			if request, ok := f.requests[drop.peer]; ok && len(request) != 0 {
@@ -837,6 +862,16 @@ func (f *BlobFetcher) recoverable(hash common.Hash) bool {
 	// Partial case:
 	// return true if our custody can be covered
 	return f.custody.Difference(covered).OneCount() == 0
+}
+
+// announced reports whether any peer still announces the given transaction.
+func (f *BlobFetcher) announced(hash common.Hash) bool {
+	for _, anns := range f.announces {
+		if _, ok := anns[hash]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // discard removes every trace of a transaction from the fetcher: its fetch

@@ -39,7 +39,7 @@ func HeadState(config *params.ChainConfig, stateAt func(common.Hash, *big.Int, u
 		return statedb, nil
 	}
 	root := types.EmptyRootHash
-	if config.IsUBT(head.Number, head.Time) {
+	if config.IsPBT(head.Number, head.Time) {
 		root = types.EmptyBinaryHash
 	}
 	return stateAt(root, head.Number, head.Time)
@@ -371,6 +371,9 @@ func (p *TxPool) Add(txs []*types.Transaction, sync bool) []error {
 //
 // The transactions can also be pre-filtered by the dynamic fee components to
 // reduce allocations and load on downstream subsystems.
+//
+// The lists, and the transactions and fee values in them, may be shared with
+// the subpools: callers must not modify them.
 func (p *TxPool) Pending(filter PendingFilter) (map[common.Address][]*LazyTransaction, int) {
 	var count int
 	txs := make(map[common.Address][]*LazyTransaction)

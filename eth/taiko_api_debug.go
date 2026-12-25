@@ -190,7 +190,7 @@ func buildTxListWitness(bc *core.BlockChain, block *types.Block, txs types.Trans
 	// the opcode itself records the resolved ancestor headers in the witness, and
 	// the cross-client stateless executor serves BLOCKHASH from those headers.
 	beaconRoot := block.BeaconRoot()
-	pragueActive := config.IsPrague(block.Number(), block.Time()) || config.IsUBT(block.Number(), block.Time())
+	pragueActive := config.IsPrague(block.Number(), block.Time())
 	if beaconRoot != nil {
 		core.ProcessBeaconBlockRoot(*beaconRoot, evm, nil)
 	}

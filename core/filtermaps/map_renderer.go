@@ -237,6 +237,9 @@ func (f *FilterMaps) loadHeadSnapshot() error {
 		}
 		firstBlock = prevLastBlock + 1
 	}
+	if firstBlock > lastBlock+1 {
+		return fmt.Errorf("head snapshot range underflow: firstBlock %d lastBlock %d", firstBlock, lastBlock)
+	}
 	lvPtrs := make([]uint64, lastBlock+1-firstBlock)
 	for i := range lvPtrs {
 		lvPtrs[i], err = f.getBlockLvPointer(firstBlock + uint64(i))
@@ -446,6 +449,9 @@ func (r *mapRenderer) writeFinishedMaps(pauseCb func() bool) error {
 				mapIndices = append(mapIndices, mapIndex)
 				rows = append(rows, nil)
 			}
+		}
+		if len(mapIndices) == 0 {
+			continue
 		}
 		if err := r.f.storeFilterMapRows(batch, mapIndices, rowIndex, rows); err != nil {
 			return fmt.Errorf("failed to store filter maps %v row %d: %v", mapIndices, rowIndex, err)

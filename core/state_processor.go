@@ -20,9 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"sync/atomic"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
@@ -67,11 +67,15 @@ func (p *StateProcessor) chainConfig() *params.ChainConfig {
 // Process returns the receipts and logs accumulated during the process and
 // returns the amount of gas that was used in the process. If any of the
 // transactions failed to execute due to insufficient gas it will return an error.
-func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, execIndex *atomic.Int64) (*ProcessResult, error) {
-	if supportsParallelExecution(block, p.chainConfig(), statedb.Witness() != nil, cfg.Tracer != nil, cfg.DisableParallelExecution) {
-		return p.processParallel(ctx, block, statedb, jumpDestCache, precompileCache, cfg)
+func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, jumpDestCache vm.JumpDestCache, precompileCache *vm.PrecompileCache, cfg vm.Config, execIndex *atomic.Int64, stats *ProcessStats) (*ProcessResult, error) {
+	reason := sequentialExecutionReason(block, p.chainConfig(), statedb.Witness() != nil, cfg.Tracer != nil, cfg.DisableParallelExecution)
+	if reason == nil {
+		log.Debug("Executing block", "number", block.NumberU64(), "hash", block.Hash(), "path", "parallel")
+		return p.processParallel(ctx, block, statedb, jumpDestCache, precompileCache, cfg, stats)
 	}
+	log.Debug("Executing block", "number", block.NumberU64(), "hash", block.Hash(), "path", "sequential", "reason", reason)
 	var (
+		start       = time.Now()
 		config      = p.chainConfig()
 		receipts    = make(types.Receipts, 0, len(block.Transactions()))
 		header      = block.Header()
@@ -93,10 +97,6 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	var tracingStateDB = vm.StateDB(statedb)
 	if hooks := cfg.Tracer; hooks != nil {
 		tracingStateDB = state.NewHookedState(statedb, hooks)
-	}
-	// Mutate the block and state according to any hard-fork specs
-	if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(block.Number()) == 0 {
-		misc.ApplyDAOHardFork(tracingStateDB)
 	}
 	parent := p.chain.GetHeader(block.ParentHash(), block.NumberU64()-1)
 	if parent == nil {
@@ -181,7 +181,6 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 			}
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 		}
-
 		// CHANGE(taiko): commit transaction zk gas on success.
 		if cfg.ZkGasMeter != nil {
 			if commitErr := cfg.ZkGasMeter.CommitTransaction(); commitErr != nil {
@@ -196,7 +195,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 				break
 			}
 		}
-
+		if cfg.Tracer == nil || !cfg.Tracer.HasTxEndHook() {
+			deriveFullReceipt(receipt, evm, statedb, blockNumber, blockHash, context.Time, tx)
+		}
 		receipts = append(receipts, receipt)
 		pipeline.feedReceipt(receipt)
 		allLogs = append(allLogs, receipt.Logs...)
@@ -240,6 +241,11 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	// the pipeline has filled in their blooms.
 	pipeline.joinReceipts()
 
+	if stats != nil {
+		stats.addReads(statedb)
+		stats.Total = time.Since(start)
+		stats.Execution = stats.Total - stats.stateReads()
+	}
 	return &ProcessResult{
 		Receipts: receipts,
 		Requests: requests,
@@ -258,12 +264,16 @@ func PreExecution(ctx context.Context, beaconRoot *common.Hash, parent *types.He
 	if config.IsAmsterdam(number, time) {
 		blockAccessList = bal.NewConstructionBlockAccessList()
 	}
+	// Mutate the state according to any hard-fork specs
+	if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(number) == 0 {
+		misc.ApplyDAOHardFork(evm.StateDB)
+	}
 	// EIP-4788
 	if beaconRoot != nil {
 		ProcessBeaconBlockRoot(*beaconRoot, evm, blockAccessList)
 	}
 	// EIP-2935
-	if config.IsPrague(number, time) || config.IsUBT(number, time) {
+	if config.IsPrague(number, time) {
 		ProcessParentBlockHash(parent.Hash(), evm, blockAccessList)
 	}
 	return blockAccessList
@@ -312,6 +322,19 @@ func PostExecution(ctx context.Context, config *params.ChainConfig, number *big.
 			return nil, nil, fmt.Errorf("failed to process builder exit queue: %w", err)
 		}
 	}
+
+	if rules.IsBogota {
+		// EIP-8483. Two full dequeues read 9,216 payload storage slots. These
+		// reads count toward the BAL without consuming block gas, so they can
+		// push the combined BAL over EIP-7928's gasLimit / BALItemCost limit
+		// and cause block validation to fail.
+		if err := ProcessValidatorPQRegistrationQueue(&requests, rules, evm, blockAccessIndex, blockAccessList); err != nil {
+			return nil, nil, fmt.Errorf("failed to process validator PQ registration queue: %w", err)
+		}
+		if err := ProcessBuilderPQRegistrationQueue(&requests, rules, evm, blockAccessIndex, blockAccessList); err != nil {
+			return nil, nil, fmt.Errorf("failed to process builder PQ registration queue: %w", err)
+		}
+	}
 	return requests, blockAccessList, nil
 }
 
@@ -325,10 +348,6 @@ func ProcessWithdrawals(withdrawals types.Withdrawals, evm *vm.EVM, blockAccessI
 		amount := new(uint256.Int).SetUint64(w.Amount)
 		amount = amount.Mul(amount, uint256.NewInt(params.GWei))
 		evm.StateDB.AddBalance(w.Address, amount, tracing.BalanceIncreaseWithdrawal)
-
-		if rules.IsEIP4762 {
-			evm.StateDB.AccessEvents().AddAccount(w.Address, true, math.MaxUint64)
-		}
 	}
 	accessList := evm.StateDB.Finalise(rules)
 	if rules.IsAmsterdam {
@@ -339,6 +358,8 @@ func ProcessWithdrawals(withdrawals types.Withdrawals, evm *vm.EVM, blockAccessI
 // ApplyTransactionWithEVM attempts to apply a transaction to the given state database
 // and uses the input parameters for its environment similar to ApplyTransaction. However,
 // this method takes an already created EVM instance as input.
+// The receipt contains only consensus fields unless a transaction-end tracing
+// hook requires the derived fields.
 func ApplyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, evm *vm.EVM) (*types.Receipt, *bal.ConstructionBlockAccessList, error) {
 	return applyTransactionWithEVM(ctx, msg, gp, statedb, blockNumber, blockHash, blockTime, tx, evm, true)
 }
@@ -353,12 +374,20 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 	)
 	defer spanEnd(&err)
 
+	var result *ExecutionResult
 	if hooks := evm.Config.Tracer; hooks != nil {
 		if hooks.OnTxStart != nil {
 			hooks.OnTxStart(evm.GetVMContext(), tx, msg.From)
 		}
-		if hooks.OnTxEnd != nil {
-			defer func() { hooks.OnTxEnd(receipt, err) }()
+		if hooks.HasTxEndHook() {
+			defer func() {
+				var usage *tracing.TxGasUsage
+				if err == nil {
+					usage = result.GasUsage
+					deriveFullReceipt(receipt, evm, statedb, blockNumber, blockHash, blockTime, tx)
+				}
+				hooks.EmitTxEnd(receipt, usage, err)
+			}()
 		}
 	}
 
@@ -387,7 +416,7 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 	}
 
 	// Apply the transaction to the current state (included in the env).
-	result, err := ApplyMessage(evm, msg, gp)
+	result, err = ApplyMessage(evm, msg, gp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -409,28 +438,23 @@ func applyTransactionWithEVM(ctx context.Context, msg *Message, gp *GasPool, sta
 	} else {
 		root = statedb.IntermediateRoot(evm.GetRules()).Bytes()
 	}
-	// Merge the tx-local access event into the "block-local" one, in order to collect
-	// all values, so that the witness can be built.
-	if statedb.Database().Type().Is(state.TypeUBT) {
-		statedb.AccessEvents().Merge(evm.AccessEvents)
-	}
-	receipt = makeReceipt(evm, result, statedb, blockNumber, blockHash, blockTime, tx, gp.CumulativeUsed(), root)
+	receipt = makeReceipt(result, statedb, tx, gp.CumulativeUsed(), root)
 	if withBloom {
 		receipt.Bloom = types.CreateBloom(receipt)
 	}
 	return receipt, bal, nil
 }
 
-// MakeReceipt generates the receipt object for a transaction given its execution result.
-func MakeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, cumulativeGas uint64, root []byte) *types.Receipt {
-	receipt := makeReceipt(evm, result, statedb, blockNumber, blockHash, blockTime, tx, cumulativeGas, root)
+// MakeReceipt generates a transaction receipt containing only consensus fields.
+func MakeReceipt(result *ExecutionResult, statedb *state.StateDB, tx *types.Transaction, cumulativeGas uint64, root []byte) *types.Receipt {
+	receipt := makeReceipt(result, statedb, tx, cumulativeGas, root)
 	receipt.Bloom = types.CreateBloom(receipt)
 	return receipt
 }
 
 // makeReceipt generates the receipt object without its bloom filter, which the
 // caller either computes itself or leaves to the receipt pipeline.
-func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction, cumulativeGas uint64, root []byte) *types.Receipt {
+func makeReceipt(result *ExecutionResult, statedb *state.StateDB, tx *types.Transaction, cumulativeGas uint64, root []byte) *types.Receipt {
 	// Create a new receipt for the transaction, storing the intermediate root
 	// and gas used by the tx.
 	//
@@ -442,11 +466,20 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 	} else {
 		receipt.Status = types.ReceiptStatusSuccessful
 	}
-	receipt.TxHash = tx.Hash()
+	receipt.Logs = statedb.GetLogs(tx.Hash())
 
 	// GasUsed = max(tx_gas_used - gas_refund, calldata_floor_gas_cost), unchanged
 	// in the Amsterdam fork.
 	receipt.GasUsed = result.UsedGas
+	return receipt
+}
+
+// deriveFullReceipt adds metadata for tracing and imported-block consumers.
+// Mining leaves these fields unset until the completed block is available.
+func deriveFullReceipt(receipt *types.Receipt, evm *vm.EVM, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, blockTime uint64, tx *types.Transaction) {
+	receipt.TxHash = tx.Hash()
+
+	receipt.EffectiveGasPrice = evm.TxContext.GasPrice.ToBig()
 
 	if tx.Type() == types.BlobTxType {
 		receipt.BlobGasUsed = uint64(len(tx.BlobHashes()) * params.BlobTxBlobGasPerBlob)
@@ -458,12 +491,18 @@ func makeReceipt(evm *vm.EVM, result *ExecutionResult, statedb *state.StateDB, b
 		receipt.ContractAddress = crypto.CreateAddress(evm.TxContext.Origin, tx.Nonce())
 	}
 
-	// Set the receipt logs.
-	receipt.Logs = statedb.GetLogs(tx.Hash(), blockNumber.Uint64(), blockHash, blockTime)
+	logIndex := statedb.LogCount() - uint(len(receipt.Logs))
+	for i, log := range receipt.Logs {
+		log.TxHash = receipt.TxHash
+		log.TxIndex = uint(statedb.TxIndex())
+		log.Index = logIndex + uint(i)
+		log.BlockHash = blockHash
+		log.BlockNumber = blockNumber.Uint64()
+		log.BlockTimestamp = blockTime
+	}
 	receipt.BlockHash = blockHash
 	receipt.BlockNumber = blockNumber
 	receipt.TransactionIndex = uint(statedb.TxIndex())
-	return receipt
 }
 
 // ApplyTransaction attempts to apply a transaction to the given state database
@@ -482,7 +521,7 @@ func ApplyTransaction(ctx context.Context, evm *vm.EVM, gp *GasPool, statedb *st
 		msg.BasefeeSharingPctg = DecodeOntakeExtraData(header.Extra)
 	}
 	// Create a new context to be used in the EVM environment
-	return ApplyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, header.Hash(), header.Time, tx, evm)
+	return ApplyTransactionWithEVM(ctx, msg, gp, statedb, header.Number, common.Hash{}, header.Time, tx, evm)
 }
 
 // CHANGE(taiko): systemCallGasLimit returns the gas limit for EVM system
@@ -539,10 +578,11 @@ func ProcessBeaconBlockRoot(beaconRoot common.Hash, evm *vm.EVM, blockAccessList
 	evm.StateDB.SetTxContext(common.Hash{}, 0, 0)
 	evm.StateDB.AddAddressToAccessList(params.BeaconRootsAddress)
 
-	// Unchecked system call (EIP-4788), failures are ignored as spec
-	_, _, _ = evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
-	if evm.StateDB.AccessEvents() != nil {
-		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
+	// Apply pending delegations only on success. In theory, the system
+	// contracts are not expected to run SETSELFDELEGATE at all.
+	_, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	if err == nil {
+		evm.StateDB.ApplyPendingDelegations()
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
 	if evm.GetRules().IsAmsterdam {
@@ -574,10 +614,11 @@ func ProcessParentBlockHash(prevHash common.Hash, evm *vm.EVM, blockAccessList *
 	evm.StateDB.SetTxContext(common.Hash{}, 0, 0)
 	evm.StateDB.AddAddressToAccessList(params.HistoryStorageAddress)
 
-	// Unchecked system call (EIP-2935), failures are ignored as spec
-	_, _, _ = evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
-	if evm.StateDB.AccessEvents() != nil {
-		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
+	// Apply pending delegations only on success. In theory, the system
+	// contracts are not expected to run SETSELFGELEGATE at all.
+	_, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
+	if err == nil {
+		evm.StateDB.ApplyPendingDelegations()
 	}
 	accessList := evm.StateDB.Finalise(evm.GetRules())
 	if evm.GetRules().IsAmsterdam {
@@ -607,6 +648,19 @@ func ProcessBuilderDepositQueue(requests *[][]byte, rules params.Rules, evm *vm.
 // It returns the opaque request data returned by the contract.
 func ProcessBuilderExitQueue(requests *[][]byte, rules params.Rules, evm *vm.EVM, blockAccessIndex uint32, blockAccessList *bal.ConstructionBlockAccessList) error {
 	return processRequestsSystemCall(requests, rules, evm, 0x04, params.BuilderExitAddress, blockAccessIndex, blockAccessList)
+}
+
+// ProcessValidatorPQRegistrationQueue calls the EIP-8483 validator PQ
+// registration contract. It returns the opaque request data returned by the
+// contract.
+func ProcessValidatorPQRegistrationQueue(requests *[][]byte, rules params.Rules, evm *vm.EVM, blockAccessIndex uint32, blockAccessList *bal.ConstructionBlockAccessList) error {
+	return processRequestsSystemCall(requests, rules, evm, 0x05, params.ValidatorPQRegistrationAddress, blockAccessIndex, blockAccessList)
+}
+
+// ProcessBuilderPQRegistrationQueue calls the EIP-8483 builder PQ registration
+// contract. It returns the opaque request data returned by the contract.
+func ProcessBuilderPQRegistrationQueue(requests *[][]byte, rules params.Rules, evm *vm.EVM, blockAccessIndex uint32, blockAccessList *bal.ConstructionBlockAccessList) error {
+	return processRequestsSystemCall(requests, rules, evm, 0x06, params.BuilderPQRegistrationAddress, blockAccessIndex, blockAccessList)
 }
 
 func processRequestsSystemCall(requests *[][]byte, rules params.Rules, evm *vm.EVM, requestType byte, addr common.Address, blockAccessIndex uint32, blockAccessList *bal.ConstructionBlockAccessList) error {
@@ -650,8 +704,11 @@ func processRequestsSystemCall(requests *[][]byte, rules params.Rules, evm *vm.E
 	evm.StateDB.SetTxContext(common.Hash{}, 0, blockAccessIndex)
 	evm.StateDB.AddAddressToAccessList(addr)
 	ret, _, err := evm.Call(msg.From, *msg.To, msg.Data, gasBudget, common.U2560)
-	if evm.StateDB.AccessEvents() != nil {
-		evm.StateDB.AccessEvents().Merge(evm.AccessEvents)
+
+	// Apply pending delegations only on success. In theory, the system
+	// contracts are not expected to run SETSELFGELEGATE at all.
+	if err == nil {
+		evm.StateDB.ApplyPendingDelegations()
 	}
 	bal := evm.StateDB.Finalise(evm.GetRules())
 	if err != nil {
@@ -693,26 +750,38 @@ func ParseDepositLogs(requests *[][]byte, logs []*types.Log, config *params.Chai
 }
 
 func onSystemCallStart(tracer *tracing.Hooks, ctx *tracing.VMContext) {
-	if tracer.OnSystemCallStartV2 != nil {
-		tracer.OnSystemCallStartV2(ctx)
-	} else if tracer.OnSystemCallStart != nil {
-		tracer.OnSystemCallStart()
-	}
+	tracer.EmitSystemCallStart(ctx)
 }
 
 // AssembleBlock finalizes the state and assembles the block with provided
 // body and receipts.
 func AssembleBlock(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, body *types.Body, receipts []*types.Receipt, blockAccessList *bal.ConstructionBlockAccessList) *types.Block {
-	// Assign the post-transition state root
-	rules := chain.Config().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
-	header.Root = state.IntermediateRoot(rules)
+	var (
+		accessList *bal.BlockAccessList
+		done       = make(chan struct{})
+		rules      = chain.Config().Rules(header.Number, header.Difficulty.Sign() == 0, header.Time)
+	)
+	go func() {
+		header.DeriveBodyFields(body, receipts, trie.NewStackTrie(nil))
+		if rules.IsAmsterdam {
+			accessList = blockAccessList.ToEncodingObj()
+			hash := accessList.Hash()
+			header.BlockAccessListHash = &hash
+		}
+		close(done)
+	}()
+	defer func() { <-done }()
 
-	if !rules.IsAmsterdam {
-		return types.NewBlock(header, body, receipts, trie.NewStackTrie(nil))
+	root := state.IntermediateRoot(rules)
+	<-done
+	header.Root = root
+
+	block := types.NewBlockWithHeader(header)
+	if body != nil {
+		block = block.WithBody(*body)
 	}
-	// Assign the BlockAccessListHash if Amsterdam has been enabled
-	bal := blockAccessList.ToEncodingObj()
-	balHash := bal.Hash()
-	header.BlockAccessListHash = &balHash
-	return types.NewBlock(header, body, receipts, trie.NewStackTrie(nil)).WithAccessListUnsafe(bal)
+	if accessList != nil {
+		block = block.WithAccessListUnsafe(accessList)
+	}
+	return block
 }

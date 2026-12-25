@@ -65,7 +65,8 @@ func newMuxTracerFromConfig(ctx *tracers.Context, cfg json.RawMessage, chainConf
 // The names parameter associates a label with each tracer, used as keys in
 // the aggregated JSON result returned by GetResult.
 //
-// For hooks that have both a V1 and V2 form (OnCodeChange / OnCodeChangeV2,
+// For hooks that have both a V1 and V2 form (OnTxEnd / OnTxEndV2,
+// OnCodeChange / OnCodeChangeV2,
 // OnNonceChange / OnNonceChangeV2, OnGasChange / OnGasChangeV2, OnEnter /
 // OnEnterV2, OnExit / OnExitV2, OnOpcode / OnOpcodeV2, OnFault / OnFaultV2,
 // OnSystemCallStart / OnSystemCallStartV2), the mux exposes only the V2
@@ -77,7 +78,7 @@ func NewMuxTracer(names []string, objects []*tracers.Tracer) (*tracers.Tracer, e
 	return &tracers.Tracer{
 		Hooks: &tracing.Hooks{
 			OnTxStart:           t.OnTxStart,
-			OnTxEnd:             t.OnTxEnd,
+			OnTxEndV2:           t.OnTxEndV2,
 			OnEnterV2:           t.OnEnterV2,
 			OnExitV2:            t.OnExitV2,
 			OnOpcodeV2:          t.OnOpcodeV2,
@@ -96,13 +97,13 @@ func NewMuxTracer(names []string, objects []*tracers.Tracer) (*tracers.Tracer, e
 	}, nil
 }
 
-func (t *muxTracer) OnOpcodeV2(pc uint64, op byte, gas, cost tracing.Gas, scope tracing.OpContext, rData []byte, depth int, err error) {
+func (t *muxTracer) OnOpcodeV2(pc uint64, op byte, gas tracing.Gas, cost tracing.OpCost, scope tracing.OpContext, rData []byte, depth int, err error) {
 	for _, t := range t.tracers {
 		t.EmitOpcode(pc, op, gas, cost, scope, rData, depth, err)
 	}
 }
 
-func (t *muxTracer) OnFaultV2(pc uint64, op byte, gas, cost tracing.Gas, scope tracing.OpContext, depth int, err error) {
+func (t *muxTracer) OnFaultV2(pc uint64, op byte, gas tracing.Gas, cost tracing.OpCost, scope tracing.OpContext, depth int, err error) {
 	for _, t := range t.tracers {
 		t.EmitFault(pc, op, gas, cost, scope, depth, err)
 	}
@@ -125,13 +126,13 @@ func (t *muxTracer) OnEnterV2(depth int, typ byte, from common.Address, to commo
 	}
 }
 
-func (t *muxTracer) OnExitV2(depth int, output []byte, gasLeft tracing.Gas, err error, reverted bool) {
+func (t *muxTracer) OnExitV2(depth int, output []byte, gasLeft tracing.Gas, usage tracing.FrameGasUsage, err error, reverted bool) {
 	var entry tracing.Gas
 	if n := len(t.entryGas); n > 0 {
 		entry, t.entryGas = t.entryGas[n-1], t.entryGas[:n-1]
 	}
 	for _, t := range t.tracers {
-		t.EmitExit(depth, output, entry, gasLeft, err, reverted)
+		t.EmitExit(depth, output, entry, gasLeft, usage, err, reverted)
 	}
 }
 
@@ -143,11 +144,9 @@ func (t *muxTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, fro
 	}
 }
 
-func (t *muxTracer) OnTxEnd(receipt *types.Receipt, err error) {
+func (t *muxTracer) OnTxEndV2(receipt *types.Receipt, usage *tracing.TxGasUsage, err error) {
 	for _, t := range t.tracers {
-		if t.OnTxEnd != nil {
-			t.OnTxEnd(receipt, err)
-		}
+		t.EmitTxEnd(receipt, usage, err)
 	}
 }
 

@@ -34,23 +34,27 @@ func TestParseDelegation(t *testing.T) {
 		want *common.Address
 	}{
 		{ // simple correct delegation
-			val:  append(DelegationPrefix, addr.Bytes()...),
+			val:  append(EIP7702DelegationPrefix, addr.Bytes()...),
 			want: &addr,
 		},
 		{ // wrong address size
-			val: append(DelegationPrefix, addr.Bytes()[0:19]...),
+			val: append(EIP7702DelegationPrefix, addr.Bytes()[0:19]...),
 		},
 		{ // short address
-			val: append(DelegationPrefix, 0x42),
+			val: append(EIP7702DelegationPrefix, 0x42),
 		},
 		{ // long address
-			val: append(append(DelegationPrefix, addr.Bytes()...), 0x42),
+			val: append(append(EIP7702DelegationPrefix, addr.Bytes()...), 0x42),
 		},
 		{ // wrong prefix size
-			val: append(DelegationPrefix[:2], addr.Bytes()...),
+			val: append(EIP7702DelegationPrefix[:2], addr.Bytes()...),
+		},
+		{ // EIP-7851 delegation
+			val:  append(EIP7851DelegationPrefix, addr.Bytes()...),
+			want: &addr,
 		},
 		{ // wrong prefix
-			val: append([]byte{0xef, 0x01, 0x01}, addr.Bytes()...),
+			val: append([]byte{0xef, 0x01, 0x02}, addr.Bytes()...),
 		},
 		{ // wrong prefix
 			val: append([]byte{0xef, 0x00, 0x00}, addr.Bytes()...),
@@ -59,7 +63,7 @@ func TestParseDelegation(t *testing.T) {
 			val: addr.Bytes(),
 		},
 		{ // no address
-			val: DelegationPrefix,
+			val: EIP7702DelegationPrefix,
 		},
 	} {
 		got, ok := ParseDelegation(tt.val)
@@ -73,8 +77,8 @@ func TestParseDelegation(t *testing.T) {
 }
 
 // TestSetCodeAuthorizationJSONYParity checks that the yParity field of an
-// authorization is restricted to 0 or 1 when decoded from JSON, matching the
-// transaction-level yParity handling, instead of being truncated into uint8.
+// authorization must fit in uint8 when decoded from JSON, instead of being
+// truncated. Values above 1 (e.g. legacy 27/28) are valid on chain.
 func TestSetCodeAuthorizationJSONYParity(t *testing.T) {
 	for _, tt := range []struct {
 		yParity string
@@ -83,8 +87,10 @@ func TestSetCodeAuthorizationJSONYParity(t *testing.T) {
 	}{
 		{"0x0", 0, nil},
 		{"0x1", 1, nil},
-		{"0x2", 0, errInvalidYParity},
-		{"0x100", 0, errInvalidYParity},
+		{"0x2", 2, nil},
+		{"0x1c", 28, nil},
+		{"0xff", 255, nil},
+		{"0x100", 0, errYParityOverflow},
 	} {
 		input := `{"chainId":"0x1","address":"0x0000000000000000000000000000000000000001","nonce":"0x0","yParity":"` + tt.yParity + `","r":"0x1","s":"0x1"}`
 		var auth SetCodeAuthorization
