@@ -2017,12 +2017,9 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	switch {
 	// CHANGE(taiko): when `--taiko` flag is set, use the Taiko genesis.
 	case ctx.IsSet(TaikoFlag.Name):
-		core.DevnetUnzenTime = ctx.Uint64(TaikoDevnetUnzenTimeFlag.Name)
-		networkID := cfg.NetworkId
-		if ctx.IsSet(NetworkIdFlag.Name) {
-			networkID = ctx.Uint64(NetworkIdFlag.Name)
+		if err := setTaikoGenesis(ctx, cfg); err != nil {
+			Fatalf("Invalid Taiko flags: %v", err)
 		}
-		cfg.Genesis = core.TaikoGenesisBlock(networkID)
 	case ctx.Bool(MainnetFlag.Name):
 		cfg.NetworkId = 1
 		cfg.Genesis = core.DefaultGenesisBlock()

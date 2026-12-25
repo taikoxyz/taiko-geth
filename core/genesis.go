@@ -546,7 +546,9 @@ func (g *Genesis) toBlockWithRoot(root common.Hash) *types.Block {
 		if conf.IsPrague(num, g.Timestamp) {
 			head.RequestsHash = &types.EmptyRequestsHash
 		}
-		if conf.IsAmsterdam(num, g.Timestamp) {
+		// CHANGE(taiko): the genesis of an Etna chain keeps the header of the
+		// Unzen devnet, so that scheduling Etna at genesis does not change its hash.
+		if conf.IsAmsterdam(num, g.Timestamp) && !conf.Taiko {
 			head.SlotNumber = g.SlotNumber
 			if head.SlotNumber == nil {
 				head.SlotNumber = new(uint64)

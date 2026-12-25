@@ -362,6 +362,7 @@ type ChainConfig struct {
 	PacayaBlock *big.Int `json:"pacayaBlock,omitempty"` // Pacaya switch block (nil = no fork, 0 = already activated)
 	ShastaTime  *uint64  `json:"shastaTime,omitempty"`  // Shasta switch time (nil = no fork, 0 = already activated)
 	UnzenTime   *uint64  `json:"unzenTime,omitempty"`   // CHANGE(taiko): Unzen switch time (nil = no fork, 0 = already activated)
+	EtnaTime    *uint64  `json:"etnaTime,omitempty"`    // CHANGE(taiko): Etna switch time, always equal to AmsterdamTime (nil = no fork, 0 = already activated)
 }
 
 // EthashConfig is the consensus engine configs for proof-of-work based sealing.
@@ -604,6 +605,9 @@ func (c *ChainConfig) Description() string {
 	if c.UnzenTime != nil {
 		banner += fmt.Sprintf(" - Unzen:                        @%-10v\n", *c.UnzenTime)
 	}
+	if c.EtnaTime != nil {
+		banner += fmt.Sprintf(" - Etna:                        @%-10v\n", *c.EtnaTime)
+	}
 	return banner
 }
 
@@ -822,6 +826,11 @@ func (c *ChainConfig) IsUnzen(time uint64) bool {
 	return isTimestampForked(c.UnzenTime, time)
 }
 
+// CHANGE(taiko): IsEtna returns whether time is either equal to the Etna fork time or greater.
+func (c *ChainConfig) IsEtna(time uint64) bool {
+	return isTimestampForked(c.EtnaTime, time)
+}
+
 // IsPBT returns whether time is either equal to the EIP-8297 partitioned binary
 // tree fork time or greater.
 func (c *ChainConfig) IsPBT(num *big.Int, time uint64) bool {
@@ -963,7 +972,8 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 			}
 		}
 	}
-	return nil
+	// CHANGE(taiko): Etna has rules of its own on top of the L1 fork order.
+	return c.checkEtnaSchedule()
 }
 
 func (bc *BlobConfig) validate() error {
