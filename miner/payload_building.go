@@ -64,6 +64,12 @@ func (args *BuildPayloadArgs) Id() engine.PayloadID {
 	if args.BeaconRoot != nil {
 		hasher.Write(args.BeaconRoot[:])
 	}
+	if args.SlotNum != nil {
+		binary.Write(hasher, binary.BigEndian, *args.SlotNum)
+	}
+	if args.TargetGasLimit != nil {
+		binary.Write(hasher, binary.BigEndian, *args.TargetGasLimit)
+	}
 	// CHANGE(taiko): include the transaction list hash in the payload id calculation
 	if args.TxListHash != nil {
 		hasher.Write(args.TxListHash[:])
@@ -71,12 +77,6 @@ func (args *BuildPayloadArgs) Id() engine.PayloadID {
 	// CHANGE(taiko): include the extra data in the payload id calculation
 	if args.Extra != nil {
 		hasher.Write(args.Extra[:])
-	}
-	if args.SlotNum != nil {
-		binary.Write(hasher, binary.BigEndian, *args.SlotNum)
-	}
-	if args.TargetGasLimit != nil {
-		binary.Write(hasher, binary.BigEndian, *args.TargetGasLimit)
 	}
 	var out engine.PayloadID
 	copy(out[:], hasher.Sum(nil)[:8])

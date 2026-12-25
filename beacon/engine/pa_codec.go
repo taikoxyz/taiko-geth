@@ -28,6 +28,7 @@ func (p PayloadAttributes) MarshalJSON() ([]byte, error) {
 		BaseFeePerGas         *hexutil.Big        `json:"baseFeePerGas" gencodec:"required"`
 		BlockMetadata         *BlockMetadata      `json:"blockMetadata" gencodec:"required"`
 		L1Origin              *rawdb.L1Origin     `json:"l1Origin"      gencodec:"required"`
+		AnchorTransaction     hexutil.Bytes       `json:"anchorTransaction,omitempty"`
 	}
 	var enc PayloadAttributes
 	enc.Timestamp = hexutil.Uint64(p.Timestamp)
@@ -40,6 +41,7 @@ func (p PayloadAttributes) MarshalJSON() ([]byte, error) {
 	enc.BaseFeePerGas = (*hexutil.Big)(p.BaseFeePerGas)
 	enc.BlockMetadata = p.BlockMetadata
 	enc.L1Origin = p.L1Origin
+	enc.AnchorTransaction = p.AnchorTransaction
 	return json.Marshal(&enc)
 }
 
@@ -56,6 +58,7 @@ func (p *PayloadAttributes) UnmarshalJSON(input []byte) error {
 		BaseFeePerGas         *hexutil.Big        `json:"baseFeePerGas" gencodec:"required"`
 		BlockMetadata         *BlockMetadata      `json:"blockMetadata" gencodec:"required"`
 		L1Origin              *rawdb.L1Origin     `json:"l1Origin"      gencodec:"required"`
+		AnchorTransaction     *hexutil.Bytes      `json:"anchorTransaction,omitempty"`
 	}
 	var dec PayloadAttributes
 	if err := json.Unmarshal(input, &dec); err != nil {
@@ -97,5 +100,8 @@ func (p *PayloadAttributes) UnmarshalJSON(input []byte) error {
 		return errors.New("missing required field 'l1Origin' for PayloadAttributes")
 	}
 	p.L1Origin = dec.L1Origin
+	if dec.AnchorTransaction != nil {
+		p.AnchorTransaction = *dec.AnchorTransaction
+	}
 	return nil
 }

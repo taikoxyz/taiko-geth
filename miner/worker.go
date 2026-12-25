@@ -146,6 +146,9 @@ type generateParams struct {
 	forceOverrides    bool // Flag whether we should overwrite extraData and transactions
 	overrideExtraData []byte
 	overrideTxs       []*types.Transaction
+
+	// CHANGE(taiko): replaces the transaction selection of generateWork if set.
+	fillTxs func(ctx context.Context, env *environment) error
 }
 
 // generateWork generates a sealing block based on the given parameters.
@@ -181,7 +184,12 @@ func (miner *Miner) generateWork(ctx context.Context, genParam *generateParams, 
 	// Also add size of withdrawals to work block size.
 	work.size += uint64(genParam.withdrawals.Size())
 
-	if !genParam.noTxs {
+	if genParam.fillTxs != nil {
+		// CHANGE(taiko): see generateParams.fillTxs.
+		if err := genParam.fillTxs(ctx, work); err != nil {
+			return &newPayloadResult{err: err}
+		}
+	} else if !genParam.noTxs {
 		// If forceOverrides is true and overrideTxs is not empty, commit the override transactions
 		// otherwise, fill the block with the current transactions from the txpool
 		if genParam.forceOverrides && len(genParam.overrideTxs) > 0 {
@@ -357,12 +365,13 @@ func (miner *Miner) prepareWork(ctx context.Context, genParams *generateParams, 
 		header.ExcessBlobGas = &excessBlobGas
 		header.ParentBeaconRoot = genParams.beaconRoot
 	}
-	// CHANGE(taiko): Unzen blocks carry the canonical zero parent beacon root.
+	// CHANGE(taiko): Unzen blocks carry the canonical zero parent beacon root,
+	// Etna blocks the one they are given.
 	// It must be in the header before makeEnv so the EIP-4788 system call below
 	// runs while building, as it does when the block is imported. A caller-supplied
 	// non-zero root cannot survive the engine round trip on Taiko, so it is
 	// rejected rather than committed, as the reference client does.
-	if miner.chainConfig.Taiko && miner.chainConfig.IsUnzen(header.Time) {
+	if miner.chainConfig.Taiko && miner.chainConfig.IsUnzen(header.Time) && !miner.chainConfig.IsEtna(header.Time) {
 		if genParams.beaconRoot != nil && *genParams.beaconRoot != (common.Hash{}) {
 			return nil, fmt.Errorf("non-zero parent beacon root %v is unsupported on Taiko", *genParams.beaconRoot)
 		}
@@ -374,6 +383,16 @@ func (miner *Miner) prepareWork(ctx context.Context, genParams *generateParams, 
 			return nil, errors.New("no slot number set post-amsterdam")
 		}
 		header.SlotNumber = genParams.slotNum
+	}
+	// CHANGE(taiko): an Etna block takes the requested gas limit as is, whatever
+	// its parent's. It has to be set before the block-start call, which can read it.
+	if miner.chainConfig.IsEtna(header.Time) {
+		if genParams.targetGasLimit != nil {
+			header.GasLimit = *genParams.targetGasLimit
+		}
+		if err := core.ValidateEtnaExecution(miner.chainConfig, header); err != nil {
+			return nil, err
+		}
 	}
 	// Could potentially happen if starting to mine in an odd state.
 	// Note genParams.coinbase can be different with header.Coinbase

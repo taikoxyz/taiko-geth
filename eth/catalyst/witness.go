@@ -181,6 +181,13 @@ func (api *ConsensusAPI) NewPayloadWithWitnessV5(ctx context.Context, params eng
 	if err := validateRequests(requests); err != nil {
 		return engine.PayloadStatusV1{Status: engine.INVALID}, engine.InvalidParams.With(err)
 	}
+	// CHANGE(taiko): check what an Etna block leaves no choice about.
+	if api.config().Taiko {
+		if err := verifyEtnaPayload(&params, versionedHashes, *beaconRoot, requests); err != nil {
+			return invalidStatus, err
+		}
+		params.HeaderDifficulty = nil // Only V2 payloads transport it.
+	}
 	return api.newPayload(ctx, params, versionedHashes, beaconRoot, requests, true)
 }
 

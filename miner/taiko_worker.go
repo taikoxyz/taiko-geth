@@ -78,7 +78,10 @@ func (w *Miner) buildTransactionsLists(
 			BaseFee: uint256.MustFromBig(baseFee),
 		},
 	)
-	pendingTxs := removeGoldenTouchPendingTxs(pending)
+	pendingTxs := pending
+	if !w.chainConfig.IsEtna(currentHead.Time) {
+		pendingTxs = removeGoldenTouchPendingTxs(pending)
+	}
 	if len(pendingTxs) == 0 {
 		log.Warn(
 			"Transaction pool for building transactions lists is empty",
@@ -111,8 +114,7 @@ func (w *Miner) buildTransactionsLists(
 		"noTxs", params.noTxs,
 	)
 
-	ctx := context.Background()
-	env, err := w.prepareWork(ctx, params, false)
+	env, err := w.prepareTxListsWork(currentHead, params)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +123,7 @@ func (w *Miner) buildTransactionsLists(
 		signer = types.MakeSigner(w.chainConfig, new(big.Int).Add(currentHead.Number, common.Big1), currentHead.Time)
 		// Split the pending transactions into locals and remotes, then
 		// fill the block with all available pending transactions.
-		localTxs, remoteTxs = w.getPendingTxs(localAccounts, baseFee)
+		localTxs, remoteTxs = w.getPendingTxs(localAccounts, baseFee, currentHead.Time)
 	)
 
 	commitTxs := func(pruningResult *txsPruningResult) (*txsPruningResult, *PreBuiltTxList, error) {
@@ -372,12 +374,17 @@ func (w *Miner) sealBlockWith(
 }
 
 // getPendingTxs fetches the pending transactions from tx pool.
-func (w *Miner) getPendingTxs(localAccounts []string, baseFee *big.Int) (
+func (w *Miner) getPendingTxs(localAccounts []string, baseFee *big.Int, headTime uint64) (
 	map[common.Address][]*txpool.LazyTransaction,
 	map[common.Address][]*txpool.LazyTransaction,
 ) {
 	rawPending, _ := w.txpool.Pending(txpool.PendingFilter{BaseFee: uint256.MustFromBig(baseFee)})
-	pending := removeGoldenTouchPendingTxs(rawPending)
+	pending := rawPending
+	// Once the head is an Etna block there is no anchor transaction, and the
+	// golden touch account is an ordinary one.
+	if !w.chainConfig.IsEtna(headTime) {
+		pending = removeGoldenTouchPendingTxs(rawPending)
+	}
 	localTxs, remoteTxs := make(map[common.Address][]*txpool.LazyTransaction), pending
 
 	for _, local := range localAccounts {
@@ -418,7 +425,13 @@ func (w *Miner) commitL2Transactions(
 		isLocal       = true
 		pruningResult *txsPruningResult
 		err           error
+
+		isAmsterdam = env.evm.GetRules().IsAmsterdam
+		minTxGas    = params.TxGas
 	)
+	if isAmsterdam {
+		minTxGas = params.TxBaseCost2780
+	}
 
 	if presetTxs != nil {
 		env.tcount = len(presetTxs)
@@ -429,8 +442,8 @@ func (w *Miner) commitL2Transactions(
 loop:
 	for {
 		// If we don't have enough gas for any further transactions then we're done.
-		if env.gasPool.Available(false) < params.TxGas {
-			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", params.TxGas)
+		if env.gasPool.Available(isAmsterdam) < minTxGas {
+			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", minTxGas)
 			break
 		}
 

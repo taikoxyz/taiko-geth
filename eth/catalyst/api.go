@@ -244,6 +244,10 @@ func (api *ConsensusAPI) updateBlobCustody(custodyColumns *types.CustodyBitmap) 
 
 // verifyAttributesV2 checks the payload attributes given to forkchoiceUpdatedV2.
 func (api *ConsensusAPI) verifyAttributesV2(params *engine.PayloadAttributes) error {
+	// CHANGE(taiko): Etna payloads are only served by the Amsterdam methods.
+	if api.config().IsEtna(params.Timestamp) {
+		return unsupportedForkErr("fcuV2 must not be called for etna payloads")
+	}
 	if err := checkWithdrawals(params.Withdrawals); err != nil {
 		return err
 	}
@@ -279,6 +283,10 @@ func (api *ConsensusAPI) verifyAttributesV3(params *engine.PayloadAttributes) er
 
 // verifyAttributesV4 checks the payload attributes given to forkchoiceUpdatedV4.
 func (api *ConsensusAPI) verifyAttributesV4(params *engine.PayloadAttributes) error {
+	// CHANGE(taiko): on Taiko V4 stands for Etna, which has its own rules.
+	if api.config().Taiko {
+		return api.verifyEtnaAttributes(params)
+	}
 	if err := checkWithdrawals(params.Withdrawals); err != nil {
 		return err
 	}
@@ -315,6 +323,11 @@ func (api *ConsensusAPI) forkchoiceUpdated(ctx context.Context, update engine.Fo
 	ctx, _, spanEnd := telemetry.StartSpan(ctx, "engine.forkchoiceUpdated")
 	defer spanEnd(&err)
 
+	// CHANGE(taiko): only an Etna build may leave the transaction list out. For
+	// the earlier payloads it is a required field, checked before anything else.
+	if api.config().Taiko && payloadVersion != engine.PayloadV4 && payloadAttributes != nil && !api.config().IsEtna(payloadAttributes.Timestamp) && payloadAttributes.BlockMetadata.TxList == nil {
+		return engine.STATUS_INVALID, paramsErr("missing required field 'txList' for BlockMetadata")
+	}
 	api.forkchoiceLock.Lock()
 	defer api.forkchoiceLock.Unlock()
 
@@ -471,6 +484,11 @@ func (api *ConsensusAPI) forkchoiceUpdated(ctx context.Context, update engine.Fo
 			if err := verify(payloadAttributes); err != nil {
 				return valid(nil), err
 			}
+		}
+		// CHANGE(taiko): build an Etna block.
+		if chain.Config().IsEtna(payloadAttributes.Timestamp) {
+			id, err := api.buildEtnaPayload(ctx, block.Header(), payloadAttributes)
+			return valid(id), err
 		}
 		// CHANGE(taiko): create a L2 block by Taiko protocol.
 		if chain.Config().Taiko {
@@ -730,6 +748,10 @@ func (api *ConsensusAPI) GetPayloadV5(payloadID engine.PayloadID) (*engine.Execu
 // GetPayloadV6 returns a cached payload by id. This endpoint should only
 // be used after the Amsterdam fork.
 func (api *ConsensusAPI) GetPayloadV6(payloadID engine.PayloadID) (*engine.ExecutionPayloadEnvelope, error) {
+	// CHANGE(taiko): on Taiko V6 stands for Etna.
+	if api.config().Taiko {
+		return api.getEtnaPayload(payloadID)
+	}
 	return api.getPayload(
 		payloadID,
 		false,
@@ -1035,6 +1057,9 @@ func (api *ConsensusAPI) NewPayloadV2(ctx context.Context, params engine.Executa
 		taikoUnzenV2Allowed = api.allowTaikoUnzenPayloadV2(params)
 	)
 	switch {
+	// CHANGE(taiko): Etna payloads are only served by the Amsterdam methods.
+	case api.config().IsEtna(params.Timestamp):
+		return invalidStatus, unsupportedForkErr("newPayloadV2 must not be called for etna payloads")
 	case cancun && !taikoUnzenV2Allowed:
 		return invalidStatus, paramsErr("can't use newPayloadV2 post-cancun")
 	case shanghai && params.Withdrawals == nil && !taikoWithdrawalsHashOnly:
@@ -1056,19 +1081,19 @@ func (api *ConsensusAPI) NewPayloadV2(ctx context.Context, params engine.Executa
 // CHANGE(taiko): keep Taiko Unzen forkchoice on the V2 Engine API path for
 // compatibility with legacy clients that still speak V2 on the wire.
 func (api *ConsensusAPI) allowTaikoUnzenForkchoiceV2(timestamp uint64) bool {
-	return api.config().Taiko && api.config().IsUnzen(timestamp)
+	return api.config().Taiko && api.config().IsUnzen(timestamp) && !api.config().IsEtna(timestamp)
 }
 
 // CHANGE(taiko): keep Taiko Unzen getPayload on the V2 Engine API path for
 // compatibility with legacy clients that still speak V2 on the wire.
 func (api *ConsensusAPI) allowTaikoUnzenGetPayloadV2(timestamp uint64) bool {
-	return api.config().Taiko && api.config().IsUnzen(timestamp)
+	return api.config().Taiko && api.config().IsUnzen(timestamp) && !api.config().IsEtna(timestamp)
 }
 
 // CHANGE(taiko): keep Taiko Unzen newPayload on the V2 Engine API path when the
 // payload carries header difficulty needed to restore the Unzen header fields.
 func (api *ConsensusAPI) allowTaikoUnzenPayloadV2(params engine.ExecutableData) bool {
-	return api.config().Taiko && api.config().IsUnzen(params.Timestamp) && params.HeaderDifficulty != nil
+	return api.config().Taiko && api.config().HasZkGas(params.Timestamp) && params.HeaderDifficulty != nil
 }
 
 // NewPayloadV3 creates an Eth1 block, inserts it in the chain, and returns the status of the chain.
@@ -1148,6 +1173,13 @@ func (api *ConsensusAPI) NewPayloadV5(ctx context.Context, params engine.Executa
 	requests := convertRequests(executionRequests)
 	if err := validateRequests(requests); err != nil {
 		return engine.PayloadStatusV1{Status: engine.INVALID}, engine.InvalidParams.With(err)
+	}
+	// CHANGE(taiko): check what an Etna block leaves no choice about.
+	if api.config().Taiko {
+		if err := verifyEtnaPayload(&params, versionedHashes, *beaconRoot, requests); err != nil {
+			return invalidStatus, err
+		}
+		params.HeaderDifficulty = nil // Only V2 payloads transport it.
 	}
 	return api.newPayload(ctx, params, versionedHashes, beaconRoot, requests, false)
 }
@@ -1358,7 +1390,13 @@ func (api *ConsensusAPI) newPayload(ctx context.Context, params engine.Executabl
 		api.invalidTipsets[block.Hash()] = block.Header()
 		api.invalidLock.Unlock()
 
-		return api.invalid(err, parent.Header()), nil
+		status := api.invalid(err, parent.Header())
+		// CHANGE(taiko): the difficulty of an Unzen parent does not make it a PoW block.
+		if chain.Config().IsEtna(block.Time()) {
+			parentHash := block.ParentHash()
+			status.LatestValidHash = &parentHash
+		}
+		return status, nil
 	}
 	hash := block.Hash()
 
@@ -1468,7 +1506,8 @@ func (api *ConsensusAPI) checkInvalidAncestor(check common.Hash, head common.Has
 	}
 	// If the last valid hash is the terminal pow block, return 0x0 for latest valid hash
 	lastValid := &invalid.ParentHash
-	if header := api.eth.BlockChain().GetHeader(invalid.ParentHash, invalid.Number.Uint64()-1); header != nil && header.Difficulty.Sign() != 0 {
+	if header := api.eth.BlockChain().GetHeader(invalid.ParentHash, invalid.Number.Uint64()-1); header != nil && header.Difficulty.Sign() != 0 &&
+		!api.config().IsEtna(invalid.Time) { // CHANGE(taiko): the parent may be an Unzen block.
 		lastValid = &common.Hash{}
 	}
 	failure := "links to previously rejected block"

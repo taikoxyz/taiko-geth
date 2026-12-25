@@ -84,6 +84,10 @@ type PayloadAttributes struct {
 	BaseFeePerGas *big.Int        `json:"baseFeePerGas" gencodec:"required"`
 	BlockMetadata *BlockMetadata  `json:"blockMetadata" gencodec:"required"`
 	L1Origin      *rawdb.L1Origin `json:"l1Origin"      gencodec:"required"`
+
+	// AnchorTransaction is decoded only to be rejected: no block takes its anchor
+	// from here, and an Etna block has none.
+	AnchorTransaction []byte `json:"anchorTransaction,omitempty"`
 }
 
 // JSON type overrides for PayloadAttributes.
@@ -92,6 +96,8 @@ type payloadAttributesMarshaling struct {
 	BaseFeePerGas  *hexutil.Big // CHANGE(taiko): hex-encode the Taiko base fee attribute.
 	SlotNumber     *hexutil.Uint64
 	TargetGasLimit *hexutil.Uint64
+
+	AnchorTransaction hexutil.Bytes // CHANGE(taiko): see PayloadAttributes.
 }
 
 //go:generate go run github.com/fjl/gencodec -type BlockMetadata -field-override blockMetadataMarshaling -out gen_blockmetadata.go
@@ -105,9 +111,11 @@ type BlockMetadata struct {
 	MixHash     common.Hash    `json:"mixHash"      gencodec:"required"`
 
 	// Extra fields required in taiko-geth.
-	BatchID   *big.Int `json:"batchId"`
-	TxList    []byte   `json:"txList"          gencodec:"required"`
-	ExtraData []byte   `json:"extraData"       gencodec:"required"`
+	BatchID *big.Int `json:"batchId"`
+	// TxList is the RLP list of transactions to build the block from. Only an
+	// Etna build may leave it out, it then selects transactions from the pool.
+	TxList    []byte `json:"txList"`
+	ExtraData []byte `json:"extraData"       gencodec:"required"`
 }
 
 // CHANGE(taiko): JSON type overrides for BlockMetadata.
