@@ -215,6 +215,10 @@ func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
 		op = contract.GetOp(pc)
 		operation := jumpTable[op]
 		execCost, stateCost = operation.constantGas, 0 // For tracing
+		// CHANGE(taiko): zk gas trace pre-step state (zkgastrace builds only).
+		if zkGasTraceEnabled {
+			zkGasTraceStepPre(evm, contract, stack, mem, pc, op, gasBefore)
+		}
 		// Validate stack
 		if sLen := stack.len(); sLen < operation.minStack {
 			// CHANGE(taiko): REVM deducts the instruction-table static gas in

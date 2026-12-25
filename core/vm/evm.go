@@ -404,7 +404,7 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 			gasBeforePrecompile := gas.ExecutionGas
 			ret, gas, err = RunPrecompiledContract(evm.StateDB, p, addr, input, gas, evm.Config.Tracer, evm.chainRules, evm.precompileCache)
 			if evm.Config.ZkGasMeter != nil {
-				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, precompileZkGasUsed(gasBeforePrecompile, gas.ExecutionGas, err)); zkErr != nil {
+				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, gasBeforePrecompile, gas.ExecutionGas, err); zkErr != nil {
 					evm.setZkGasErr()
 					err = zkErr
 				}
@@ -478,7 +478,7 @@ func (evm *EVM) CallCode(caller common.Address, addr common.Address, input []byt
 			gasBeforePrecompile := gas.ExecutionGas
 			ret, gas, err = RunPrecompiledContract(evm.StateDB, p, addr, input, gas, evm.Config.Tracer, evm.chainRules, evm.precompileCache)
 			if evm.Config.ZkGasMeter != nil {
-				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, precompileZkGasUsed(gasBeforePrecompile, gas.ExecutionGas, err)); zkErr != nil {
+				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, gasBeforePrecompile, gas.ExecutionGas, err); zkErr != nil {
 					evm.setZkGasErr()
 					err = zkErr
 				}
@@ -547,7 +547,7 @@ func (evm *EVM) DelegateCall(originCaller common.Address, caller common.Address,
 			gasBeforePrecompile := gas.ExecutionGas
 			ret, gas, err = RunPrecompiledContract(evm.StateDB, p, addr, input, gas, evm.Config.Tracer, evm.chainRules, evm.precompileCache)
 			if evm.Config.ZkGasMeter != nil {
-				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, precompileZkGasUsed(gasBeforePrecompile, gas.ExecutionGas, err)); zkErr != nil {
+				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, gasBeforePrecompile, gas.ExecutionGas, err); zkErr != nil {
 					evm.setZkGasErr()
 					err = zkErr
 				}
@@ -623,7 +623,7 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
 			gasBeforePrecompile := gas.ExecutionGas
 			ret, gas, err = RunPrecompiledContract(evm.StateDB, p, addr, input, gas, evm.Config.Tracer, evm.chainRules, evm.precompileCache)
 			if evm.Config.ZkGasMeter != nil {
-				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, precompileZkGasUsed(gasBeforePrecompile, gas.ExecutionGas, err)); zkErr != nil {
+				if zkErr := evm.Config.ZkGasMeter.ChargePrecompile(addr, gasBeforePrecompile, gas.ExecutionGas, err); zkErr != nil {
 					evm.setZkGasErr()
 					err = zkErr
 				}

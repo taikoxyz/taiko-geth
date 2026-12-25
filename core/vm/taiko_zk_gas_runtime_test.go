@@ -1071,7 +1071,7 @@ func (c *zkGasTraceCollector) CanonicalTxZkGas(schedule *ZkGasSchedule) (uint64,
 		if !frame.precompile {
 			continue
 		}
-		if err := meter.ChargePrecompile(frame.to, frame.startGas-frame.leftOverGas); err != nil {
+		if err := meter.ChargePrecompile(frame.to, frame.startGas, frame.leftOverGas, nil); err != nil {
 			return 0, err
 		}
 	}
@@ -1945,6 +1945,25 @@ func TestUnzenZkGas_MemoryCapOverflowMirrorsReferenceChargeOrder(t *testing.T) {
 			op:      CALL,
 			code:    append(append(common.Hex2Bytes("60006000602065020000000000600073"), make([]byte, 20)...), 0x61, 0xff, 0xff, 0xf1, 0x00),
 			callGas: 100_000,
+			wantErr: ErrOutOfGas,
+			want:    100,
+		},
+		{
+			// go-ethereum charges the cold account access before sizing
+			// memory, while the reference sizes memory first, so a capped
+			// range still halts gas-preserving when the access is unpayable.
+			name:    "cold call capped output with unpayable access charges static gas",
+			op:      CALL,
+			code:    append(append(common.Hex2Bytes("60206502000000000060006000600073"), common.HexToAddress("0x2000000000000000000000000000000000000000").Bytes()...), 0x61, 0xff, 0xff, 0xf1, 0x00),
+			callGas: 2_000,
+			wantErr: ErrOutOfGas,
+			want:    100,
+		},
+		{
+			name:    "cold staticcall capped input with unpayable access charges static gas",
+			op:      STATICCALL,
+			code:    append(append(common.Hex2Bytes("6000600060206502000000000073"), common.HexToAddress("0x2000000000000000000000000000000000000000").Bytes()...), 0x61, 0xff, 0xff, 0xfa, 0x00),
+			callGas: 2_000,
 			wantErr: ErrOutOfGas,
 			want:    100,
 		},
