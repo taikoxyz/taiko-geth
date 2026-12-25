@@ -385,15 +385,15 @@ func importZkBlock(chain *core.BlockChain, parent *types.Header, block *types.Bl
 	if err := chain.Validator().ValidateBody(block); err != nil {
 		return fmt.Errorf("body: %w", err)
 	}
-	statedb, err := chain.StateAt(parent.Root)
+	statedb, err := chain.StateAt(parent.Root, parent.Number, parent.Time)
 	if err != nil {
 		return fmt.Errorf("parent state: %w", err)
 	}
-	res, err := chain.Processor().Process(context.Background(), block, statedb, vm.Config{})
+	res, err := chain.Processor().Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil, nil)
 	if err != nil {
 		return fmt.Errorf("execution: %w", err)
 	}
-	if err := chain.Validator().ValidateState(block, statedb, res, false); err != nil {
+	if err := chain.Validator().ValidateState(block, statedb, res, false, nil); err != nil {
 		return fmt.Errorf("post-execution: %w", err)
 	}
 	return nil

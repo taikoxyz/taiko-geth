@@ -30,9 +30,10 @@ import (
 type Config struct {
 	Tracer *tracing.Hooks
 
-	NoBaseFee               bool  // Forces the EIP-1559 baseFee to 0 (needed for 0 price calls)
-	EnablePreimageRecording bool  // Enables recording of SHA3/keccak preimages
-	ExtraEips               []int // Additional EIPS that are to be enabled
+	NoBaseFee                bool  // Forces the EIP-1559 baseFee to 0 (needed for 0 price calls)
+	EnablePreimageRecording  bool  // Enables recording of SHA3/keccak preimages
+	ExtraEips                []int // Additional EIPS that are to be enabled
+	DisableParallelExecution bool  // Disable parallel block processing
 
 	ZkGasMeter *ZkGasMeter // CHANGE(taiko): per-opcode zk gas metering when non-nil (Unzen fork)
 }
@@ -89,6 +90,24 @@ func (ctx *ScopeContext) ContractCode() []byte {
 	return ctx.Contract.Code
 }
 
+// opcodeContext wraps the execution scope with the refund snapshot for tracer hooks.
+type opcodeContext struct {
+	*ScopeContext
+	refund uint64
+}
+
+func newOpcodeContext(sc *ScopeContext) *opcodeContext {
+	return &opcodeContext{ScopeContext: sc}
+}
+
+func (ctx *opcodeContext) setRefund(refund uint64) {
+	ctx.refund = refund
+}
+
+func (ctx *opcodeContext) RefundBeforeOpcode() uint64 {
+	return ctx.refund
+}
+
 // Run loops and evaluates the contract's code with the given input data and returns
 // the return byte-slice and an error if one occurred.
 //
@@ -115,49 +134,72 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 	if len(contract.Code) == 0 {
 		return nil, nil
 	}
+	contract.Input = input
 
+	mem := NewMemory()         // bound memory
+	stack := evm.arena.stack() // local stack
+	scope := &ScopeContext{
+		Memory:   mem,
+		Stack:    stack,
+		Contract: contract,
+	}
+	defer func() {
+		stack.release()
+		mem.Free()
+	}()
+
+	// The generated fast path resolves its fork gates at generate time, so it
+	// cannot see table changes made by ExtraEips. Those configs run the table
+	// loop, as do tracing and the differential test via forceTableLoop.
+	//
+	// CHANGE(taiko): zk gas hooks live only in the traced loop.
+	if evm.forceTableLoop || len(evm.Config.ExtraEips) > 0 || evm.Config.Tracer != nil || evm.zkGasTracker != nil {
+		return evm.execTraced(scope)
+	}
+	return evm.execUntraced(scope)
+}
+
+// execTraced is the old table-walking interpreter loop. It dispatches every
+// opcode through the per-fork operation table and emits the tracing hooks.
+//
+// The differential test also runs this loop without a tracer and compares it
+// against the generated execUntraced, which keeps the two from drifting
+// apart.
+func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
 	var (
 		op          OpCode     // current opcode
 		jumpTable   *JumpTable = evm.table
-		mem                    = NewMemory() // bound memory
-		stack                  = newstack()  // local stack
-		callContext            = &ScopeContext{
-			Memory:   mem,
-			Stack:    stack,
-			Contract: contract,
-		}
+		mem                    = scope.Memory
+		stack                  = scope.Stack
+		contract               = scope.Contract
+		callContext            = scope
+
 		// For optimisation reason we're using uint64 as the program counter.
 		// It's theoretically possible to go above 2^64. The YP defines the PC
 		// to be uint256. Practically much less so feasible.
-		pc   = uint64(0) // program counter
-		cost uint64
-		// copies used by tracer
-		pcCopy    uint64 // needed for the deferred EVMLogger
-		gasCopy   uint64 // for EVMLogger to log gas remaining before execution
-		logged    bool   // deferred EVMLogger should ignore already logged steps
-		res       []byte // result of the opcode execution function
-		debug     = evm.Config.Tracer != nil
-		isEIP4762 = evm.chainRules.IsEIP4762
-	)
-	// Don't move this deferred function, it's placed before the OnOpcode-deferred method,
-	// so that it gets executed _after_: the OnOpcode needs the stacks before
-	// they are returned to the pools
-	defer func() {
-		returnStack(stack)
-		mem.Free()
-	}()
-	contract.Input = input
+		pc = uint64(0) // program counter
 
+		// copies used by tracer
+		pcCopy  uint64    // needed for the deferred EVMLogger
+		gasCopy GasBudget // budget before the opcode, for the tracer hooks
+		logged  bool      // deferred EVMLogger should ignore already logged steps
+		res     []byte    // result of the opcode execution function
+		debug   = evm.Config.Tracer != nil
+
+		// The opcode context being provided to tracer
+		traceContext = newOpcodeContext(scope)
+	)
 	if debug {
 		defer func() { // this deferred method handles exit-with-error
-			if err == nil {
+			// REVERT reports its rollback through OnExit.
+			if err == nil || err == ErrExecutionReverted {
 				return
 			}
-			if !logged && evm.Config.Tracer.OnOpcode != nil {
-				evm.Config.Tracer.OnOpcode(pcCopy, byte(op), gasCopy, cost, callContext, evm.returnData, evm.depth, VMErrorFromErr(err))
+			if !logged && evm.Config.Tracer.HasOpcodeHook() {
+				evm.Config.Tracer.EmitOpcode(pcCopy, byte(op), gasCopy.AsTracing(), tracing.OpCost{}, traceContext, evm.returnData, evm.depth, VMErrorFromErr(err))
 			}
-			if logged && evm.Config.Tracer.OnFault != nil {
-				evm.Config.Tracer.OnFault(pcCopy, byte(op), gasCopy, cost, callContext, evm.depth, VMErrorFromErr(err))
+			if logged && evm.Config.Tracer.HasFaultHook() {
+				evm.Config.Tracer.EmitFault(pcCopy, byte(op), gasCopy.AsTracing(), tracing.OpCost{}, traceContext, evm.depth, VMErrorFromErr(err))
 			}
 		}()
 	}
@@ -175,32 +217,26 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 		if evm.zkGasErr != nil {
 			return nil, ErrZkGasLimitExceeded
 		}
-		gasBefore := contract.Gas
+		// CHANGE(taiko): zk gas is metered on the execution-gas dimension only.
+		gasBefore := contract.Gas.ExecutionGas
 		if debug {
 			// Capture pre-execution values for tracing.
 			logged, pcCopy, gasCopy = false, pc, contract.Gas
-		}
-
-		if isEIP4762 && !contract.IsDeployment && !contract.IsSystemCall {
-			// if the PC ends up in a new "chunk" of verkleized code, charge the
-			// associated costs.
-			contractAddr := contract.Address()
-			consumed, wanted := evm.TxContext.AccessEvents.CodeChunksRangeGas(contractAddr, pc, 1, uint64(len(contract.Code)), false, contract.Gas)
-			contract.UseGas(consumed, evm.Config.Tracer, tracing.GasChangeWitnessCodeChunk)
-			if consumed < wanted {
-				return nil, ErrOutOfGas
+			if evm.Config.Tracer.HasOpcodeHook() {
+				traceContext.setRefund(evm.StateDB.GetRefund())
 			}
 		}
-
 		// Get the operation from the jump table and validate the stack to ensure there are
 		// enough stack items available to perform the operation.
 		op = contract.GetOp(pc)
 		operation := jumpTable[op]
-		cost = operation.constantGas // For tracing
+		execCost := operation.constantGas
+
 		// CHANGE(taiko): zk gas trace pre-step state (zkgastrace builds only).
 		if zkGasTraceEnabled {
 			zkGasTraceStepPre(evm, contract, stack, mem, pc, op, gasBefore)
 		}
+
 		// Validate stack
 		if sLen := stack.len(); sLen < operation.minStack {
 			// CHANGE(taiko): REVM deducts the instruction-table static gas in
@@ -241,7 +277,7 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 			return nil, &ErrStackOverflow{stackLen: sLen, limit: operation.maxStack}
 		}
 		// for tracing: this gas consumption event is emitted below in the debug section.
-		if contract.Gas < cost {
+		if !contract.Gas.ChargeExecutionOnly(execCost) {
 			if evm.zkGasTracker != nil && evm.zkGasErr == nil {
 				evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
 				// CHANGE(taiko): CREATE-family fronts its 32000 base cost as
@@ -259,22 +295,23 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 				}
 			}
 			return nil, ErrOutOfGas
-		} else {
-			contract.Gas -= cost
 		}
 
-		// All ops with a dynamic memory usage also has a dynamic gas cost.
-		var memorySize uint64
+		// All ops with a dynamic memory usage also has a dynamic gas cost. Size the
+		// memory and charge dynamic gas here.
+		//
+		// CHANGE(taiko): the memory sizing and the dynamic gas charge are run
+		// step by step (instead of through meterDynamicGas) so each failure
+		// class can be metered as zk gas the way REVM spends it.
+		var (
+			memorySize  uint64
+			dynamicCost GasCosts
+		)
 		if operation.dynamicGas != nil {
-			gasAfterStatic := contract.Gas
+			gasAfterStatic := contract.Gas.ExecutionGas
 			memoryLastGasCost := mem.lastGasCost
-			// calculate the new memory size and expand the memory to fit
-			// the operation
-			// Memory check needs to be done prior to evaluating the dynamic gas portion,
-			// to detect calculation overflows
 			if operation.memorySize != nil {
-				memSize, overflow := operation.memorySize(stack)
-				if overflow {
+				if memorySize, err = computeMemorySize(operation.memorySize, stack); err != nil {
 					if evm.zkGasTracker != nil && evm.zkGasErr == nil {
 						evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
 						if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasMemorySizeOverflowGasAfter(evm, op, stack, mem, gasBefore, gasAfterStatic)); zkErr != nil {
@@ -282,26 +319,25 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 							return nil, ErrZkGasLimitExceeded
 						}
 					}
-					return nil, ErrGasUintOverflow
-				}
-				// memory is expanded in words of 32 bytes. Gas
-				// is also calculated in words.
-				if memorySize, overflow = math.SafeMul(toWordSize(memSize), 32); overflow {
-					if evm.zkGasTracker != nil && evm.zkGasErr == nil {
-						evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
-						if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasMemorySizeOverflowGasAfter(evm, op, stack, mem, gasBefore, gasAfterStatic)); zkErr != nil {
-							evm.setZkGasErr()
-							return nil, ErrZkGasLimitExceeded
-						}
-					}
-					return nil, ErrGasUintOverflow
+					return nil, err
 				}
 			}
-			// Consume the gas and return an error if not enough gas is available.
-			// cost is explicitly set so that the capture state defer method can get the proper cost
-			var dynamicCost uint64
-			dynamicCost, err = operation.dynamicGas(evm, contract, stack, mem, memorySize)
-			cost += dynamicCost // for tracing
+			// CHANGE(taiko): the body of chargeDynamicGas, run inline because it
+			// wraps every gas-function error as ErrOutOfGas. gasErr keeps the
+			// raw gas-function error (or ErrOutOfGas when the charge itself
+			// fails) for the zk-gas classifier below, while err holds exactly
+			// what chargeDynamicGas would return. Keep the two in sync.
+			var gasErr error
+			dynamicCost, gasErr = operation.dynamicGas(evm, contract, stack, mem, memorySize)
+			if gasErr != nil {
+				err = fmt.Errorf("%w: %v", ErrOutOfGas, gasErr)
+			} else if dynamicCost.StateGas == 0 {
+				if !contract.Gas.ChargeExecutionOnly(dynamicCost.ExecutionGas) {
+					gasErr, err = ErrOutOfGas, ErrOutOfGas
+				}
+			} else if !contract.Gas.charge(dynamicCost) {
+				gasErr, err = ErrOutOfGas, ErrOutOfGas
+			}
 			if err != nil {
 				// CHANGE(taiko): reconstruct the REVM-visible spend for the
 				// dynamic-gas failure class. The classes are mutually
@@ -310,13 +346,13 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 				// of them into one error.
 				if evm.zkGasTracker != nil && evm.zkGasErr == nil {
 					switch {
-					case errors.Is(err, ErrOutOfGas):
+					case errors.Is(gasErr, ErrOutOfGas):
 						evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
 						if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasDynamicOOGGasAfter(evm, op, stack, mem, memorySize, memoryLastGasCost, gasBefore, gasAfterStatic)); zkErr != nil {
 							evm.setZkGasErr()
 							return nil, ErrZkGasLimitExceeded
 						}
-					case errors.Is(err, ErrWriteProtection):
+					case errors.Is(gasErr, ErrWriteProtection):
 						// Write-protection failures occur before go-ethereum
 						// reaches opcode execution. REVM has already deducted
 						// the instruction-table static gas at that point, so
@@ -326,7 +362,7 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 							evm.setZkGasErr()
 							return nil, ErrZkGasLimitExceeded
 						}
-					case errors.Is(err, ErrGasUintOverflow):
+					case errors.Is(gasErr, ErrGasUintOverflow):
 						// Memory costs beyond go-ethereum's uint64 cap halt
 						// REVM around the affected opcode's in-body charges
 						// (initcode, topic+data, per-word, or memory
@@ -339,7 +375,7 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 								return nil, ErrZkGasLimitExceeded
 							}
 						}
-					case errors.Is(err, errSStoreSentry), errors.Is(err, ErrMaxInitCodeSizeExceeded):
+					case errors.Is(gasErr, errSStoreSentry), errors.Is(gasErr, ErrMaxInitCodeSizeExceeded):
 						// The SSTORE reentrancy sentry and the EIP-3860
 						// initcode size limit halt REVM inside the instruction
 						// body before any in-body charge, leaving only the
@@ -351,33 +387,37 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 						}
 					}
 				}
-				return nil, fmt.Errorf("%w: %v", ErrOutOfGas, err)
+				return nil, err
 			}
-			// for tracing: this gas consumption event is emitted below in the debug section.
-			if contract.Gas < dynamicCost {
-				if evm.zkGasTracker != nil && evm.zkGasErr == nil {
-					evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
-					if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasDynamicOOGGasAfter(evm, op, stack, mem, memorySize, memoryLastGasCost, gasBefore, gasAfterStatic)); zkErr != nil {
-						evm.setZkGasErr()
-						return nil, ErrZkGasLimitExceeded
-					}
-				}
-				return nil, ErrOutOfGas
-			} else {
-				contract.Gas -= dynamicCost
+			if dynamicCost.StateGasRefill != 0 {
+				contract.Gas.RefundState(dynamicCost.StateGasRefill)
 			}
 		}
 
 		// Do tracing before potential memory expansion
 		if debug {
-			if evm.Config.Tracer.OnGasChange != nil {
-				evm.Config.Tracer.OnGasChange(gasCopy, gasCopy-cost, tracing.GasChangeCallOpCode)
+			if evm.Config.Tracer.HasGasHook() {
+				evm.Config.Tracer.EmitGasChange(
+					gasCopy.AsTracing(),
+					contract.Gas.AsTracing(),
+					tracing.GasChangeCallOpCode,
+				)
 			}
-			if evm.Config.Tracer.OnOpcode != nil {
-				evm.Config.Tracer.OnOpcode(pc, byte(op), gasCopy, cost, callContext, evm.returnData, evm.depth, VMErrorFromErr(err))
+			if evm.Config.Tracer.HasOpcodeHook() {
+				// CREATE and CREATE2 charge account creation while executing,
+				// outside the dynamic gas cost, so it is looked ahead here.
+				cost := tracing.OpCost{
+					Execution: execCost + dynamicCost.ExecutionGas,
+					State:     int64(dynamicCost.StateGas) - int64(dynamicCost.StateGasRefill),
+				}
+				if op == CREATE || op == CREATE2 {
+					cost.State += int64(evm.pendingAccountCreation(op, callContext))
+				}
+				evm.Config.Tracer.EmitOpcode(pc, byte(op), gasCopy.AsTracing(), cost, traceContext, evm.returnData, evm.depth, VMErrorFromErr(err))
 				logged = true
 			}
 		}
+		// Expand the memory if necessary
 		if memorySize > 0 {
 			mem.Resize(memorySize)
 		}
@@ -388,14 +428,14 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 			evm.zkGasTracker.Begin(evm.depth, byte(op), gasBefore)
 		}
 
-		// execute the operation
+		// Execute the operation
 		res, err = operation.execute(&pc, evm, callContext)
 
 		// CHANGE(taiko): charge zk gas after opcode execution using consensus
 		// semantics: net per-step gas unless the opcode actually
 		// spawned child work, in which case the fixed spawn estimate is used.
 		if evm.zkGasTracker != nil && evm.zkGasErr == nil {
-			if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasStepGasAfter(op, err, gasBefore, contract.Gas)); zkErr != nil {
+			if zkErr := evm.zkGasTracker.FinishAndCharge(evm.depth, zkGasStepGasAfter(op, err, gasBefore, contract.Gas.ExecutionGas)); zkErr != nil {
 				evm.setZkGasErr()
 				return nil, ErrZkGasLimitExceeded
 			}
@@ -410,6 +450,66 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 	if err == errStopToken {
 		err = nil // clear stop token error
 	}
-
 	return res, err
+}
+
+// computeMemorySize runs an operation's memorySize function and word-aligns the
+// result, guarding overflow.
+func computeMemorySize(memFn memorySizeFunc, stack *Stack) (uint64, error) {
+	memSize, overflow := memFn(stack)
+	if overflow {
+		return 0, ErrGasUintOverflow
+	}
+	// memory is expanded in words of 32 bytes. Gas is also calculated in words.
+	size, overflow := math.SafeMul(toWordSize(memSize), 32)
+	if overflow {
+		return 0, ErrGasUintOverflow
+	}
+	return size, nil
+}
+
+// chargeDynamicGas runs an operation's dynamicGas function, treats a computation
+// failure as out of gas, and charges the cost. It returns the cost so the traced
+// loop can report it.
+func (contract *Contract) chargeDynamicGas(dynFn gasFunc, evm *EVM, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
+	dynamicCost, gerr := dynFn(evm, contract, stack, mem, memorySize)
+	if gerr != nil {
+		return dynamicCost, fmt.Errorf("%w: %v", ErrOutOfGas, gerr)
+	}
+	// A execution-only deduction when there is no state gas, otherwise the full
+	// multidimensional charge through the reservoir.
+	if dynamicCost.StateGas == 0 {
+		if !contract.Gas.ChargeExecutionOnly(dynamicCost.ExecutionGas) {
+			return dynamicCost, ErrOutOfGas
+		}
+	} else if !contract.Gas.charge(dynamicCost) {
+		return dynamicCost, ErrOutOfGas
+	}
+	// Apply refills only after the charge succeeds, so they cannot fund the
+	// opcode's execution-gas charge. Ordering does not matter for SSTORE:
+	// its pre-state checks ensure the access cost, its only execution-gas
+	// charge when refilling, is affordable. Future opcodes with inline state-gas
+	// refills may not provide this guarantee.
+	if dynamicCost.StateGasRefill != 0 {
+		contract.Gas.RefundState(dynamicCost.StateGasRefill)
+	}
+	return dynamicCost, nil
+}
+
+// meterDynamicGas sizes the memory an operation needs and charges its dynamic
+// gas, returning the size to expand to and the charged cost (which the traced
+// loop reports). The caller expands the memory afterward. computeMemorySize and
+// chargeDynamicGas do the work.
+func (contract *Contract) meterDynamicGas(operation *operation, evm *EVM, stack *Stack, mem *Memory) (memorySize uint64, dynamicCost GasCosts, err error) {
+	if operation.dynamicGas != nil {
+		if operation.memorySize != nil {
+			if memorySize, err = computeMemorySize(operation.memorySize, stack); err != nil {
+				return memorySize, dynamicCost, err
+			}
+		}
+		if dynamicCost, err = contract.chargeDynamicGas(operation.dynamicGas, evm, stack, mem, memorySize); err != nil {
+			return memorySize, dynamicCost, err
+		}
+	}
+	return memorySize, dynamicCost, nil
 }

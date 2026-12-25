@@ -205,7 +205,7 @@ func newZkHarnessState(t *testing.T, alloc map[common.Address]zkVectorAccount) *
 			statedb.SetState(addr, (*uint256.Int)(&slot).Bytes32(), (*uint256.Int)(&value).Bytes32())
 		}
 	}
-	root, err := statedb.Commit(0, false, false)
+	root, err := statedb.Commit(params.Rules{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func runZkHarnessVector(t *testing.T, in zkHarnessInput) zkHarnessExpected {
 		statedb.AddAddressToAccessList(target)
 	}
 
-	_, _, err := evm.Call(in.Caller, in.To, nil, uint64(in.FrameGas), new(uint256.Int))
+	_, _, err := evm.Call(in.Caller, in.To, nil, NewGasBudget(uint64(in.FrameGas), 0), new(uint256.Int))
 	status, err := zkHarnessStatus(err, evm.zkGasErr)
 	if err != nil {
 		t.Fatalf("runner error: %v", err)

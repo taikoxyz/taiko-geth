@@ -21,7 +21,7 @@ func (b BlockMetadata) MarshalJSON() ([]byte, error) {
 		Timestamp   hexutil.Uint64 `json:"timestamp"    gencodec:"required"`
 		MixHash     common.Hash    `json:"mixHash"      gencodec:"required"`
 		BatchID     *big.Int       `json:"batchId"`
-		TxList      hexutil.Bytes  `json:"txList"          gencodec:"required"`
+		TxList      hexutil.Bytes  `json:"txList"`
 		ExtraData   []byte         `json:"extraData"       gencodec:"required"`
 	}
 	var enc BlockMetadata
@@ -43,7 +43,7 @@ func (b *BlockMetadata) UnmarshalJSON(input []byte) error {
 		Timestamp   *hexutil.Uint64 `json:"timestamp"    gencodec:"required"`
 		MixHash     *common.Hash    `json:"mixHash"      gencodec:"required"`
 		BatchID     *big.Int        `json:"batchId"`
-		TxList      *hexutil.Bytes  `json:"txList"          gencodec:"required"`
+		TxList      *hexutil.Bytes  `json:"txList"`
 		ExtraData   []byte          `json:"extraData"       gencodec:"required"`
 	}
 	var dec BlockMetadata
@@ -69,10 +69,9 @@ func (b *BlockMetadata) UnmarshalJSON(input []byte) error {
 	if dec.BatchID != nil {
 		b.BatchID = dec.BatchID
 	}
-	if dec.TxList == nil {
-		return errors.New("missing required field 'txList' for BlockMetadata")
+	if dec.TxList != nil {
+		b.TxList = *dec.TxList
 	}
-	b.TxList = *dec.TxList
 	if dec.ExtraData == nil {
 		return errors.New("missing required field 'extraData' for BlockMetadata")
 	}

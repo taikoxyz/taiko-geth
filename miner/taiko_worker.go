@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/taiko"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
+	"github.com/ethereum/go-ethereum/core/txpool/txorder"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/log"
@@ -77,7 +78,10 @@ func (w *Miner) buildTransactionsLists(
 			BaseFee: uint256.MustFromBig(baseFee),
 		},
 	)
-	pendingTxs := removeGoldenTouchPendingTxs(pending)
+	pendingTxs := pending
+	if !w.chainConfig.IsEtna(currentHead.Time) {
+		pendingTxs = removeGoldenTouchPendingTxs(pending)
+	}
 	if len(pendingTxs) == 0 {
 		log.Warn(
 			"Transaction pool for building transactions lists is empty",
@@ -110,8 +114,7 @@ func (w *Miner) buildTransactionsLists(
 		"noTxs", params.noTxs,
 	)
 
-	ctx := context.Background()
-	env, err := w.prepareWork(ctx, params, false)
+	env, err := w.prepareTxListsWork(currentHead, params)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +123,7 @@ func (w *Miner) buildTransactionsLists(
 		signer = types.MakeSigner(w.chainConfig, new(big.Int).Add(currentHead.Number, common.Big1), currentHead.Time)
 		// Split the pending transactions into locals and remotes, then
 		// fill the block with all available pending transactions.
-		localTxs, remoteTxs = w.getPendingTxs(localAccounts, baseFee)
+		localTxs, remoteTxs = w.getPendingTxs(localAccounts, baseFee, currentHead.Time)
 	)
 
 	commitTxs := func(pruningResult *txsPruningResult) (*txsPruningResult, *PreBuiltTxList, error) {
@@ -133,8 +136,8 @@ func (w *Miner) buildTransactionsLists(
 			env,
 			pruningResult.TxsPruned,
 			pruningResult.ReceiptsPruned,
-			newTransactionsByPriceAndNonce(signer, maps.Clone(localTxs), baseFee),
-			newTransactionsByPriceAndNonce(signer, maps.Clone(remoteTxs), baseFee),
+			txorder.NewTransactionsByPriceAndNonce(signer, maps.Clone(localTxs), baseFee),
+			txorder.NewTransactionsByPriceAndNonce(signer, maps.Clone(remoteTxs), baseFee),
 			maxBytesPerTxList,
 			minTip,
 		)
@@ -216,9 +219,11 @@ func (w *Miner) sealBlockWith(
 	baseFeePerGas *big.Int,
 	withdrawals types.Withdrawals,
 ) (*types.Block, error) {
-	// Decode transactions bytes.
-	var txs types.Transactions
-	if err := rlp.DecodeBytes(blkMeta.TxList, &txs); err != nil {
+	// Decode transactions bytes. A transaction whose chain ID or signature
+	// value exceeds 256 bits keeps its position and is skipped at sender
+	// recovery below.
+	txs, err := types.DecodeTaikoTxList(blkMeta.TxList)
+	if err != nil {
 		return nil, fmt.Errorf("failed to decode txList: %w", err)
 	}
 
@@ -228,7 +233,7 @@ func (w *Miner) sealBlockWith(
 	}
 
 	if w.chainConfig.IsShasta(timestamp) {
-		baseFeePerGas = misc.CalcEIP4396BaseFee(w.chainConfig, parent, parentBlockTime)
+		baseFeePerGas = misc.CalcEIP4396BaseFee(w.chainConfig, parent, parentBlockTime, timestamp)
 	}
 
 	params := &generateParams{
@@ -289,7 +294,7 @@ func (w *Miner) sealBlockWith(
 		}
 
 		env.state.Prepare(rules, sender, blkMeta.Beneficiary, tx.To(), vm.ActivePrecompiles(rules), tx.AccessList())
-		env.state.SetTxContext(tx.Hash(), env.tcount)
+		env.state.SetTxContext(tx.Hash(), env.tcount, uint32(env.tcount+1))
 
 		// CHANGE(taiko): reset in-flight zk gas before each transaction.
 		if zkGasMeter != nil {
@@ -341,7 +346,13 @@ func (w *Miner) sealBlockWith(
 		env.header.Difficulty = new(big.Int).SetUint64(zkGasMeter.BlockZkGasUsed())
 	}
 
-	block, err := w.engine.FinalizeAndAssemble(
+	// Block assembly is no longer part of the consensus.Engine interface; the
+	// Taiko engine keeps FinalizeAndAssemble for its anchor and Unzen checks.
+	taikoEngine, ok := w.engine.(*taiko.Taiko)
+	if !ok {
+		return nil, errors.New("sealBlockWith requires the Taiko consensus engine")
+	}
+	block, err := taikoEngine.FinalizeAndAssemble(
 		ctx,
 		w.chain,
 		env.header,
@@ -363,12 +374,17 @@ func (w *Miner) sealBlockWith(
 }
 
 // getPendingTxs fetches the pending transactions from tx pool.
-func (w *Miner) getPendingTxs(localAccounts []string, baseFee *big.Int) (
+func (w *Miner) getPendingTxs(localAccounts []string, baseFee *big.Int, headTime uint64) (
 	map[common.Address][]*txpool.LazyTransaction,
 	map[common.Address][]*txpool.LazyTransaction,
 ) {
 	rawPending, _ := w.txpool.Pending(txpool.PendingFilter{BaseFee: uint256.MustFromBig(baseFee)})
-	pending := removeGoldenTouchPendingTxs(rawPending)
+	pending := rawPending
+	// Once the head is an Etna block there is no anchor transaction, and the
+	// golden touch account is an ordinary one.
+	if !w.chainConfig.IsEtna(headTime) {
+		pending = removeGoldenTouchPendingTxs(rawPending)
+	}
 	localTxs, remoteTxs := make(map[common.Address][]*txpool.LazyTransaction), pending
 
 	for _, local := range localAccounts {
@@ -399,8 +415,8 @@ func (w *Miner) commitL2Transactions(
 	env *environment,
 	presetTxs []*types.Transaction,
 	presetReceipts []*types.Receipt,
-	txsLocal *transactionsByPriceAndNonce,
-	txsRemote *transactionsByPriceAndNonce,
+	txsLocal *txorder.TransactionsByPriceAndNonce,
+	txsRemote *txorder.TransactionsByPriceAndNonce,
 	maxBytesPerTxList uint64,
 	minTip uint64,
 ) (*txsPruningResult, error) {
@@ -409,7 +425,13 @@ func (w *Miner) commitL2Transactions(
 		isLocal       = true
 		pruningResult *txsPruningResult
 		err           error
+
+		isAmsterdam = env.evm.GetRules().IsAmsterdam
+		minTxGas    = params.TxGas
 	)
+	if isAmsterdam {
+		minTxGas = params.TxBaseCost2780
+	}
 
 	if presetTxs != nil {
 		env.tcount = len(presetTxs)
@@ -420,8 +442,8 @@ func (w *Miner) commitL2Transactions(
 loop:
 	for {
 		// If we don't have enough gas for any further transactions then we're done.
-		if env.gasPool.Gas() < params.TxGas {
-			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", params.TxGas)
+		if env.gasPool.Available(isAmsterdam) < minTxGas {
+			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", minTxGas)
 			break
 		}
 
@@ -462,7 +484,7 @@ loop:
 			continue
 		}
 		// Start executing the transaction
-		env.state.SetTxContext(tx.Hash(), env.tcount)
+		env.state.SetTxContext(tx.Hash(), env.tcount, uint32(env.tcount+1))
 
 		err := w.commitTransaction(context.Background(), env, tx)
 		switch {

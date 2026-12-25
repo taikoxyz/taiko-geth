@@ -202,15 +202,24 @@ func (a *TaikoAuthAPIBackend) getLastBlockByBatchIdWithLimit(batchID *big.Int, m
 		lookedBack   uint64
 	)
 
-	for currentBlock != nil &&
-		currentBlock.Transactions().Len() > 0 &&
-		bytes.HasPrefix(currentBlock.Transactions()[0].Data(), taiko.AnchorV4Selector) {
+	for currentBlock != nil {
+		isEtna := a.eth.BlockChain().Config().IsEtna(currentBlock.Time())
+		if !isEtna && (currentBlock.Transactions().Len() == 0 ||
+			!bytes.HasPrefix(currentBlock.Transactions()[0].Data(), taiko.AnchorV4Selector)) {
+			break
+		}
 		if lookedBack >= maxLookback {
 			return nil, ErrProposalLastBlockLookbackExceeded
 		}
 		lookedBack++
 		if currentBlock.NumberU64() == 0 {
 			break
+		}
+		// Etna blocks have no anchor transaction and no proposal ID in their
+		// extraData. Skip them to reach the history below the fork.
+		if isEtna {
+			currentBlock = a.eth.BlockChain().GetBlockByNumber(currentBlock.NumberU64() - 1)
+			continue
 		}
 		proposalID, err := core.DecodeShastaProposalID(currentBlock.Header().Extra)
 		if err != nil {
@@ -243,6 +252,16 @@ func (a *TaikoAuthAPIBackend) getLastBlockByBatchIdWithLimit(batchID *big.Int, m
 		return (*hexutil.Big)(currentBlock.Number()), nil
 	}
 	return nil, ethereum.NotFound
+}
+
+// EtnaStakingAddress returns the EtnaStaking proxy that every Etna block of this
+// chain calls first, or null if the chain has none.
+func (a *TaikoAuthAPIBackend) EtnaStakingAddress() *common.Address {
+	staking, ok := params.EtnaStakingAddress(a.eth.BlockChain().Config().ChainID)
+	if !ok {
+		return nil
+	}
+	return &staking
 }
 
 // SetHeadL1Origin sets the latest L2 block's corresponding L1 origin.
@@ -286,6 +305,7 @@ func (a *TaikoAuthAPIBackend) SetL1OriginSignature(blockID *math.HexOrDecimal256
 }
 
 // TxPoolContent retrieves the transaction pool content with the given upper limits.
+// The locals can be null.
 //
 // Deprecated: proposers fetch tx lists from alethia-reth, which serves taikoAuth_txPoolContent
 // and taikoAuth_txPoolContentWithMinTip; kept for compatibility.
@@ -294,16 +314,20 @@ func (a *TaikoAuthAPIBackend) TxPoolContent(
 	baseFee *big.Int,
 	blockMaxGasLimit uint64,
 	maxBytesPerTxList uint64,
-	locals []string,
+	locals *[]string,
 	maxTransactionsLists uint64,
 ) ([]*miner.PreBuiltTxList, error) {
+	var localAccounts []string
+	if locals != nil {
+		localAccounts = *locals
+	}
 	log.Debug(
 		"Fetching L2 pending transactions finished",
 		"baseFee", baseFee,
 		"blockMaxGasLimit", blockMaxGasLimit,
 		"maxBytesPerTxList", maxBytesPerTxList,
 		"maxTransactions", maxTransactionsLists,
-		"locals", locals,
+		"locals", localAccounts,
 	)
 
 	return a.eth.Miner().BuildTransactionsLists(
@@ -311,12 +335,13 @@ func (a *TaikoAuthAPIBackend) TxPoolContent(
 		baseFee,
 		blockMaxGasLimit,
 		maxBytesPerTxList,
-		locals,
+		localAccounts,
 		maxTransactionsLists,
 	)
 }
 
 // TxPoolContentWithMinTip retrieves the transaction pool content with the given upper limits and minimum tip.
+// The locals can be null.
 //
 // Deprecated: proposers fetch tx lists from alethia-reth, which serves taikoAuth_txPoolContent
 // and taikoAuth_txPoolContentWithMinTip; kept for compatibility.
@@ -325,17 +350,21 @@ func (a *TaikoAuthAPIBackend) TxPoolContentWithMinTip(
 	baseFee *big.Int,
 	blockMaxGasLimit uint64,
 	maxBytesPerTxList uint64,
-	locals []string,
+	locals *[]string,
 	maxTransactionsLists uint64,
 	minTip uint64,
 ) ([]*miner.PreBuiltTxList, error) {
+	var localAccounts []string
+	if locals != nil {
+		localAccounts = *locals
+	}
 	log.Debug(
 		"Fetching L2 pending transactions finished",
 		"baseFee", baseFee,
 		"blockMaxGasLimit", blockMaxGasLimit,
 		"maxBytesPerTxList", maxBytesPerTxList,
 		"maxTransactions", maxTransactionsLists,
-		"locals", locals,
+		"locals", localAccounts,
 		"minTip", minTip,
 	)
 
@@ -344,7 +373,7 @@ func (a *TaikoAuthAPIBackend) TxPoolContentWithMinTip(
 		baseFee,
 		blockMaxGasLimit,
 		maxBytesPerTxList,
-		locals,
+		localAccounts,
 		maxTransactionsLists,
 		minTip,
 	)

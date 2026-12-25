@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/bitutil"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/blake2b"
 	"github.com/ethereum/go-ethereum/crypto/bn256"
@@ -44,13 +45,18 @@ import (
 	"golang.org/x/crypto/ripemd160"
 )
 
-// PrecompiledContract is the basic interface for native Go contracts. The implementation
-// requires a deterministic gas count based on the input size of the Run method of the
-// contract.
+// PrecompiledContract defines the input-dependent portion of a native contract.
+// RunPrecompiledContract charges gas and executes the complete contract.
 type PrecompiledContract interface {
-	RequiredGas(input []byte) uint64  // RequiredPrice calculates the contract gas use
-	Run(input []byte) ([]byte, error) // Run runs the precompiled contract
+	RequiredGas(input []byte) uint64
+	Run(input []byte) ([]byte, error)
 	Name() string
+}
+
+// statefulPrecompile completes execution after Run succeeds. The output of Run
+// may come from the cache, but this method always uses the current state.
+type statefulPrecompile interface {
+	runWithState(stateDB StateDB, input, output []byte, gas GasBudget, logger *tracing.Hooks) ([]byte, GasBudget, error)
 }
 
 // PrecompiledContracts contains the precompiled contracts supported at the given fork.
@@ -145,12 +151,32 @@ var PrecompiledContractsPrague = PrecompiledContracts{
 
 var PrecompiledContractsBLS = PrecompiledContractsPrague
 
-var PrecompiledContractsVerkle = PrecompiledContractsBerlin
-
 // PrecompiledContractsOsaka contains the set of pre-compiled Ethereum
 // contracts used in the Osaka release.
 var PrecompiledContractsOsaka = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x01}): &ecrecover{},
+	common.BytesToAddress([]byte{0x02}): &sha256hash{},
+	common.BytesToAddress([]byte{0x03}): &ripemd160hash{},
+	common.BytesToAddress([]byte{0x04}): &dataCopy{},
+	common.BytesToAddress([]byte{0x05}): &bigModExp{eip2565: true, eip7823: true, eip7883: true},
+	common.BytesToAddress([]byte{0x06}): &bn256AddIstanbul{},
+	common.BytesToAddress([]byte{0x07}): &bn256ScalarMulIstanbul{},
+	common.BytesToAddress([]byte{0x08}): &bn256PairingIstanbul{},
+	common.BytesToAddress([]byte{0x09}): &blake2F{},
+	common.BytesToAddress([]byte{0x0a}): &kzgPointEvaluation{},
+	common.BytesToAddress([]byte{0x0b}): &bls12381G1Add{},
+	common.BytesToAddress([]byte{0x0c}): &bls12381G1MultiExp{},
+	common.BytesToAddress([]byte{0x0d}): &bls12381G2Add{},
+	common.BytesToAddress([]byte{0x0e}): &bls12381G2MultiExp{},
+	common.BytesToAddress([]byte{0x0f}): &bls12381Pairing{},
+	common.BytesToAddress([]byte{0x10}): &bls12381MapG1{},
+	common.BytesToAddress([]byte{0x11}): &bls12381MapG2{},
+
+	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{},
+}
+
+var precompiledContractsBogota = PrecompiledContracts{
+	common.BytesToAddress([]byte{0x01}): &ecrecover8151{},
 	common.BytesToAddress([]byte{0x02}): &sha256hash{},
 	common.BytesToAddress([]byte{0x03}): &ripemd160hash{},
 	common.BytesToAddress([]byte{0x04}): &dataCopy{},
@@ -178,6 +204,7 @@ var PrecompiledContractsP256Verify = PrecompiledContracts{
 }
 
 var (
+	precompiledAddressesBogota    []common.Address
 	PrecompiledAddressesOsaka     []common.Address
 	PrecompiledAddressesPrague    []common.Address
 	PrecompiledAddressesCancun    []common.Address
@@ -209,37 +236,45 @@ func init() {
 	for k := range PrecompiledContractsOsaka {
 		PrecompiledAddressesOsaka = append(PrecompiledAddressesOsaka, k)
 	}
+	for k := range precompiledContractsBogota {
+		precompiledAddressesBogota = append(precompiledAddressesBogota, k)
+	}
 }
 
-func activePrecompiledContracts(rules params.Rules) PrecompiledContracts {
+// activePrecompiledContracts returns a pointer to the precompile set variable
+// of the given rules. The pointer doubles as the identity of the set in the
+// precompile result cache, forks reusing a set share its cache entries.
+func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 	switch {
-	case rules.IsVerkle:
-		return PrecompiledContractsVerkle
+	case rules.IsBogota:
+		return &precompiledContractsBogota
 	case rules.IsOsaka:
-		return PrecompiledContractsOsaka
+		return &PrecompiledContractsOsaka
 	case rules.IsPrague:
-		return PrecompiledContractsPrague
+		return &PrecompiledContractsPrague
 	case rules.IsCancun:
-		return PrecompiledContractsCancun
+		return &PrecompiledContractsCancun
 	case rules.IsBerlin:
-		return PrecompiledContractsBerlin
+		return &PrecompiledContractsBerlin
 	case rules.IsIstanbul:
-		return PrecompiledContractsIstanbul
+		return &PrecompiledContractsIstanbul
 	case rules.IsByzantium:
-		return PrecompiledContractsByzantium
+		return &PrecompiledContractsByzantium
 	default:
-		return PrecompiledContractsHomestead
+		return &PrecompiledContractsHomestead
 	}
 }
 
 // ActivePrecompiledContracts returns a copy of precompiled contracts enabled with the current configuration.
 func ActivePrecompiledContracts(rules params.Rules) PrecompiledContracts {
-	return maps.Clone(activePrecompiledContracts(rules))
+	return maps.Clone(*activePrecompiledContracts(rules))
 }
 
 // ActivePrecompiles returns the precompile addresses enabled with the current configuration.
 func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {
+	case rules.IsBogota:
+		return precompiledAddressesBogota
 	case rules.IsOsaka:
 		return PrecompiledAddressesOsaka
 	case rules.IsPrague:
@@ -260,37 +295,102 @@ func ActivePrecompiles(rules params.Rules) []common.Address {
 // RunPrecompiledContract runs and evaluates the output of a precompiled contract.
 // It returns
 // - the returned bytes,
-// - the _remaining_ gas,
+// - the remaining gas budget,
 // - any error that occurred
-func RunPrecompiledContract(stateDB StateDB, p PrecompiledContract, address common.Address, input []byte, suppliedGas uint64, logger *tracing.Hooks) (ret []byte, remainingGas uint64, err error) {
+func RunPrecompiledContract(stateDB StateDB, p PrecompiledContract, precompileAddr common.Address, input []byte, gas GasBudget, logger *tracing.Hooks, rules params.Rules, cache *PrecompileCache) (ret []byte, remaining GasBudget, err error) {
 	gasCost := p.RequiredGas(input)
-	if suppliedGas < gasCost {
-		return nil, 0, ErrOutOfGas
+	prior, ok := gas.ChargeExecution(gasCost)
+	if !ok {
+		return nil, gas, ErrOutOfGas
 	}
-	if logger != nil && logger.OnGasChange != nil {
-		logger.OnGasChange(suppliedGas, suppliedGas-gasCost, tracing.GasChangeCallPrecompiledContract)
+	if logger.HasGasHook() {
+		logger.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
 	}
-	suppliedGas -= gasCost
-
 	// Touch the precompile for block-level accessList recording once Amsterdam
 	// fork is activated.
-	if stateDB != nil {
-		stateDB.Exist(address)
+	if rules.IsAmsterdam {
+		stateDB.Touch(precompileAddr)
 	}
-	output, err := p.Run(input)
-	return output, suppliedGas, err
+	output, err := runPrecompile(p, precompileAddr, input, gasCost, rules, cache)
+	if p, ok := p.(statefulPrecompile); ok && err == nil {
+		return p.runWithState(stateDB, input, output, gas, logger)
+	}
+	return output, gas, err
+}
+
+// runPrecompile runs the input-dependent computation, using the cache when available.
+func runPrecompile(p PrecompiledContract, address common.Address, input []byte, gasCost uint64, rules params.Rules, cache *PrecompileCache) ([]byte, error) {
+	if cache != nil {
+		if key, ok := precompileCacheKey(p, input); ok {
+			scope := precompileCacheScope{activePrecompiledContracts(rules), address}
+			if output, ok := cache.load(scope, key); ok {
+				return output, nil
+			}
+			output, err := p.Run(input)
+			if err == nil && len(output) <= maxCacheablePrecompileOutput && gasCost >= minCacheablePrecompileGas {
+				cache.store(scope, key, output)
+			}
+			return output, err
+		}
+	}
+	return p.Run(input)
 }
 
 // ecrecover implemented as a native contract.
 type ecrecover struct{}
+
+// ecRecoverInputLength is the number of input bytes ecrecover reads, shorter
+// inputs are right padded and longer ones are ignored past this point.
+const ecRecoverInputLength = 128
+
+var ecRecoverVouchPrefix = crypto.Keccak256Hash([]byte("EIP-8151 vouch"))
+
+// ecrecover8151 uses the same signature recovery as ecrecover, then checks the
+// recovered account's code and vouch in the current state.
+type ecrecover8151 struct{ ecrecover }
+
+func (c *ecrecover8151) runWithState(stateDB StateDB, input, recovered []byte, gas GasBudget, logger *tracing.Hooks) ([]byte, GasBudget, error) {
+	if len(recovered) == 0 {
+		return nil, gas, nil
+	}
+	addr := common.BytesToAddress(recovered)
+
+	// Calculate the access cost before reading the code
+	accessCost := params.ColdAccountAccessAmsterdam
+	if stateDB.AddressInAccessList(addr) {
+		accessCost = params.WarmAccountAccessAmsterdam
+	}
+	accessCost += params.WarmAccountAccessAmsterdam // The access cost of reading code
+
+	prior, ok := gas.ChargeExecution(accessCost)
+	if !ok {
+		return nil, gas, ErrOutOfGas
+	}
+	if logger.HasGasHook() {
+		logger.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
+	}
+	// GetCode records the paid account read in the BAL, even on rejection or
+	// an enclosing revert. Only the access-list addition is reverted.
+	stateDB.AddAddressToAccessList(addr)
+
+	code := stateDB.GetCode(addr)
+	if len(code) != 0 && !types.IsEIP7702Delegation(code) {
+		// Hash the same four words used for recovery, including right padding.
+		var words [ecRecoverInputLength]byte
+		copy(words[:], input)
+		slot := crypto.Keccak256Hash(ecRecoverVouchPrefix[:], words[:])
+		if stateDB.GetTransientState(addr, slot) == (common.Hash{}) {
+			return nil, gas, nil
+		}
+	}
+	return recovered, gas, nil
+}
 
 func (c *ecrecover) RequiredGas(input []byte) uint64 {
 	return params.EcrecoverGas
 }
 
 func (c *ecrecover) Run(input []byte) ([]byte, error) {
-	const ecRecoverInputLength = 128
-
 	input = common.RightPadBytes(input, ecRecoverInputLength)
 	// "input" is (hash, v, r, s), each 32 bytes
 	// but for ecrecover we want (r, s, v)
@@ -323,6 +423,13 @@ func (c *ecrecover) Name() string {
 	return "ECREC"
 }
 
+func (c *ecrecover) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the bytes Run reads.
+func (c *ecrecover) NormalizeInput(input []byte) ([]byte, bool) {
+	return normalizeZeroPadded(input, ecRecoverInputLength), true
+}
+
 // SHA256 implemented as a native contract.
 type sha256hash struct{}
 
@@ -341,6 +448,8 @@ func (c *sha256hash) Run(input []byte) ([]byte, error) {
 func (c *sha256hash) Name() string {
 	return "SHA256"
 }
+
+func (c *sha256hash) Cacheable() bool { return true }
 
 // RIPEMD160 implemented as a native contract.
 type ripemd160hash struct{}
@@ -361,6 +470,8 @@ func (c *ripemd160hash) Run(input []byte) ([]byte, error) {
 func (c *ripemd160hash) Name() string {
 	return "RIPEMD160"
 }
+
+func (c *ripemd160hash) Cacheable() bool { return true }
 
 // data copy implemented as a native contract.
 type dataCopy struct{}
@@ -563,6 +674,10 @@ func osakaModexpGas(baseLen, expLen, modLen uint64, expHead uint256.Int) uint64 
 	return max(gas, minGas)
 }
 
+// modExpHeaderLength is the size of the modexp header holding the base,
+// exponent and modulus lengths.
+const modExpHeaderLength = 96
+
 // RequiredGas returns the gas required to execute the pre-compiled contract.
 func (c *bigModExp) RequiredGas(input []byte) uint64 {
 	// Parse input lengths
@@ -647,7 +762,7 @@ func (c *bigModExp) Run(input []byte) ([]byte, error) {
 		// Modulo 0 is undefined, return zero
 		return common.LeftPadBytes([]byte{}, int(modLen)), nil
 	case base.BitLen() == 1: // a bit length of 1 means it's 1 (or -1).
-		//If base == 1, then we can just return base % mod (if mod >= 1, which it is)
+		// If base == 1, then we can just return base % mod (if mod >= 1, which it is)
 		v = base.Mod(base, mod).Bytes()
 	default:
 		v = base.Exp(base, exp, mod).Bytes()
@@ -657,6 +772,39 @@ func (c *bigModExp) Run(input []byte) ([]byte, error) {
 
 func (c *bigModExp) Name() string {
 	return "MODEXP"
+}
+
+func (c *bigModExp) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the operands the header declares.
+func (c *bigModExp) NormalizeInput(input []byte) ([]byte, bool) {
+	if len(input) <= modExpHeaderLength {
+		return input, true
+	}
+	var (
+		baseLen = new(uint256.Int).SetBytes(getData(input, 0, 32))
+		expLen  = new(uint256.Int).SetBytes(getData(input, 32, 32))
+		modLen  = new(uint256.Int).SetBytes(getData(input, 64, 32))
+	)
+	// A length past what Run can address is not something the header alone
+	// decides. Run truncates it to its low word rather than rejecting it, so it
+	// goes on to read operands, and gas does not always price that out of reach.
+	// Nobody can pay to run these, so skip them rather than reason about them.
+	if !baseLen.IsUint64() || !expLen.IsUint64() || !modLen.IsUint64() {
+		return nil, false
+	}
+	// With no base and no modulus, nothing past the header changes the outcome,
+	// whether that is an empty output or an Osaka length failure.
+	if baseLen.IsZero() && modLen.IsZero() {
+		return input[:modExpHeaderLength], true
+	}
+	end := new(uint256.Int).AddUint64(baseLen, modExpHeaderLength)
+	end.Add(end, expLen)
+	end.Add(end, modLen)
+	if !end.IsUint64() || end.Uint64() >= uint64(len(input)) {
+		return input, true
+	}
+	return input[:end.Uint64()], true
 }
 
 // newCurvePoint unmarshals a binary blob into a bn256 elliptic curve point,
@@ -678,6 +826,10 @@ func newTwistPoint(blob []byte) (*bn256.G2, error) {
 	}
 	return p, nil
 }
+
+// bn256AddInputLength is the number of input bytes runBn256Add reads, shorter
+// inputs are zero padded and longer ones are ignored past this point.
+const bn256AddInputLength = 128
 
 // runBn256Add implements the Bn256Add precompile, referenced by both
 // Byzantium and Istanbul operations.
@@ -712,6 +864,13 @@ func (c *bn256AddIstanbul) Name() string {
 	return "BN254_ADD"
 }
 
+func (c *bn256AddIstanbul) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the bytes runBn256Add reads.
+func (c *bn256AddIstanbul) NormalizeInput(input []byte) ([]byte, bool) {
+	return normalizeZeroPadded(input, bn256AddInputLength), true
+}
+
 // bn256AddByzantium implements a native elliptic curve point addition
 // conforming to Byzantium consensus rules.
 type bn256AddByzantium struct{}
@@ -728,6 +887,18 @@ func (c *bn256AddByzantium) Run(input []byte) ([]byte, error) {
 func (c *bn256AddByzantium) Name() string {
 	return "BN254_ADD"
 }
+
+func (c *bn256AddByzantium) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the bytes runBn256Add reads.
+func (c *bn256AddByzantium) NormalizeInput(input []byte) ([]byte, bool) {
+	return normalizeZeroPadded(input, bn256AddInputLength), true
+}
+
+// bn256ScalarMulInputLength is the number of input bytes runBn256ScalarMul
+// reads, shorter inputs are zero padded and longer ones are ignored past this
+// point.
+const bn256ScalarMulInputLength = 96
 
 // runBn256ScalarMul implements the Bn256ScalarMul precompile, referenced by
 // both Byzantium and Istanbul operations.
@@ -758,6 +929,13 @@ func (c *bn256ScalarMulIstanbul) Name() string {
 	return "BN254_MUL"
 }
 
+func (c *bn256ScalarMulIstanbul) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the bytes runBn256ScalarMul reads.
+func (c *bn256ScalarMulIstanbul) NormalizeInput(input []byte) ([]byte, bool) {
+	return normalizeZeroPadded(input, bn256ScalarMulInputLength), true
+}
+
 // bn256ScalarMulByzantium implements a native elliptic curve scalar
 // multiplication conforming to Byzantium consensus rules.
 type bn256ScalarMulByzantium struct{}
@@ -773,6 +951,13 @@ func (c *bn256ScalarMulByzantium) Run(input []byte) ([]byte, error) {
 
 func (c *bn256ScalarMulByzantium) Name() string {
 	return "BN254_MUL"
+}
+
+func (c *bn256ScalarMulByzantium) Cacheable() bool { return true }
+
+// NormalizeInput drops everything past the bytes runBn256ScalarMul reads.
+func (c *bn256ScalarMulByzantium) NormalizeInput(input []byte) ([]byte, bool) {
+	return normalizeZeroPadded(input, bn256ScalarMulInputLength), true
 }
 
 var (
@@ -834,6 +1019,13 @@ func (c *bn256PairingIstanbul) Name() string {
 	return "BN254_PAIRING"
 }
 
+func (c *bn256PairingIstanbul) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bn256PairingIstanbul) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input)%192 == 0
+}
+
 // bn256PairingByzantium implements a pairing pre-compile for the bn256 curve
 // conforming to Byzantium consensus rules.
 type bn256PairingByzantium struct{}
@@ -849,6 +1041,13 @@ func (c *bn256PairingByzantium) Run(input []byte) ([]byte, error) {
 
 func (c *bn256PairingByzantium) Name() string {
 	return "BN254_PAIRING"
+}
+
+func (c *bn256PairingByzantium) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bn256PairingByzantium) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input)%192 == 0
 }
 
 type blake2F struct{}
@@ -916,6 +1115,13 @@ func (c *blake2F) Name() string {
 	return "BLAKE2F"
 }
 
+func (c *blake2F) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *blake2F) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == blake2FInputLength
+}
+
 var (
 	errBLS12381InvalidInputLength          = errors.New("invalid input length")
 	errBLS12381InvalidFieldElementTopBytes = errors.New("invalid field element top bytes")
@@ -961,6 +1167,13 @@ func (c *bls12381G1Add) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381G1Add) Name() string {
 	return "BLS12_G1ADD"
+}
+
+func (c *bls12381G1Add) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381G1Add) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == 256
 }
 
 // bls12381G1MultiExp implements EIP-2537 G1MultiExp precompile.
@@ -1017,6 +1230,11 @@ func (c *bls12381G1MultiExp) Run(input []byte) ([]byte, error) {
 
 	// Compute r = e_0 * p_0 + e_1 * p_1 + ... + e_(k-1) * p_(k-1)
 	r := new(bls12381.G1Affine)
+	if k == 1 {
+		// Skip the Pippenger setup MultiExp would pay for one point.
+		r.ScalarMultiplication(&points[0], scalars[0].BigInt(new(big.Int)))
+		return encodePointG1(r), nil
+	}
 	r.MultiExp(points, scalars, ecc.MultiExpConfig{})
 
 	// Encode the G1 point to 128 bytes
@@ -1025,6 +1243,13 @@ func (c *bls12381G1MultiExp) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381G1MultiExp) Name() string {
 	return "BLS12_G1MSM"
+}
+
+func (c *bls12381G1MultiExp) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381G1MultiExp) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) != 0 && len(input)%160 == 0
 }
 
 // bls12381G2Add implements EIP-2537 G2Add precompile.
@@ -1066,6 +1291,13 @@ func (c *bls12381G2Add) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381G2Add) Name() string {
 	return "BLS12_G2ADD"
+}
+
+func (c *bls12381G2Add) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381G2Add) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == 512
 }
 
 // bls12381G2MultiExp implements EIP-2537 G2MultiExp precompile.
@@ -1122,6 +1354,11 @@ func (c *bls12381G2MultiExp) Run(input []byte) ([]byte, error) {
 
 	// Compute r = e_0 * p_0 + e_1 * p_1 + ... + e_(k-1) * p_(k-1)
 	r := new(bls12381.G2Affine)
+	if k == 1 {
+		// Skip the Pippenger setup MultiExp would pay for one point.
+		r.ScalarMultiplication(&points[0], scalars[0].BigInt(new(big.Int)))
+		return encodePointG2(r), nil
+	}
 	r.MultiExp(points, scalars, ecc.MultiExpConfig{})
 
 	// Encode the G2 point to 256 bytes.
@@ -1130,6 +1367,13 @@ func (c *bls12381G2MultiExp) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381G2MultiExp) Name() string {
 	return "BLS12_G2MSM"
+}
+
+func (c *bls12381G2MultiExp) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381G2MultiExp) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) != 0 && len(input)%288 == 0
 }
 
 // bls12381Pairing implements EIP-2537 Pairing precompile.
@@ -1197,6 +1441,13 @@ func (c *bls12381Pairing) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381Pairing) Name() string {
 	return "BLS12_PAIRING_CHECK"
+}
+
+func (c *bls12381Pairing) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381Pairing) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) != 0 && len(input)%384 == 0
 }
 
 func decodePointG1(in []byte) (*bls12381.G1Affine, error) {
@@ -1321,6 +1572,13 @@ func (c *bls12381MapG1) Name() string {
 	return "BLS12_MAP_FP_TO_G1"
 }
 
+func (c *bls12381MapG1) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381MapG1) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == 64
+}
+
 // bls12381MapG2 implements EIP-2537 MapG2 precompile.
 type bls12381MapG2 struct{}
 
@@ -1356,6 +1614,13 @@ func (c *bls12381MapG2) Run(input []byte) ([]byte, error) {
 
 func (c *bls12381MapG2) Name() string {
 	return "BLS12_MAP_FP2_TO_G2"
+}
+
+func (c *bls12381MapG2) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *bls12381MapG2) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == 128
 }
 
 // kzgPointEvaluation implements the EIP-4844 point evaluation precompile.
@@ -1418,6 +1683,13 @@ func (b *kzgPointEvaluation) Name() string {
 	return "KZG_POINT_EVALUATION"
 }
 
+func (b *kzgPointEvaluation) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (b *kzgPointEvaluation) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == blobVerifyInputLength
+}
+
 // kZGToVersionedHash implements kzg_to_versioned_hash from EIP-4844
 func kZGToVersionedHash(kzg kzg4844.Commitment) common.Hash {
 	h := sha256.Sum256(kzg[:])
@@ -1435,9 +1707,11 @@ func (c *p256Verify) RequiredGas(input []byte) uint64 {
 	return params.P256VerifyGas
 }
 
+// p256VerifyInputLength is the only input length p256Verify accepts.
+const p256VerifyInputLength = 160
+
 // Run executes the precompiled contract with given 160 bytes of param, returning the output and the used gas
 func (c *p256Verify) Run(input []byte) ([]byte, error) {
-	const p256VerifyInputLength = 160
 	if len(input) != p256VerifyInputLength {
 		return nil, nil
 	}
@@ -1456,4 +1730,11 @@ func (c *p256Verify) Run(input []byte) ([]byte, error) {
 
 func (c *p256Verify) Name() string {
 	return "P256VERIFY"
+}
+
+func (c *p256Verify) Cacheable() bool { return true }
+
+// NormalizeInput skips inputs Run rejects on length.
+func (c *p256Verify) NormalizeInput(input []byte) ([]byte, bool) {
+	return input, len(input) == p256VerifyInputLength
 }

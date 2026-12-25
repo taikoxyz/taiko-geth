@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 )
@@ -80,6 +81,18 @@ func (ec *Client) GetSyncMode(ctx context.Context) (string, error) {
 
 	if err := ec.c.CallContext(ctx, &res, "taiko_getSyncMode"); err != nil {
 		return "", err
+	}
+
+	return res, nil
+}
+
+// EtnaStakingAddress returns the EtnaStaking proxy that every Etna block of the
+// chain calls first, or nil if the chain has none.
+func (ec *Client) EtnaStakingAddress(ctx context.Context) (*common.Address, error) {
+	var res *common.Address
+
+	if err := ec.c.CallContext(ctx, &res, "taikoAuth_etnaStakingAddress"); err != nil {
+		return nil, err
 	}
 
 	return res, nil

@@ -736,7 +736,7 @@ func zkGasTraceStepPre(evm *EVM, contract *Contract, stack *Stack, mem *Memory, 
 		Mem:      uint64(mem.Len()),
 	}
 	for i := 0; i < min(e.StackLen, inputs); i++ {
-		e.Stack = append(e.Stack, *stack.Back(i))
+		e.Stack = append(e.Stack, *stack.back(i))
 	}
 	if e.StackLen >= inputs {
 		e.Facts = zkGasTraceFacts(evm, contract, stack, op)
@@ -755,11 +755,11 @@ func zkGasTraceFacts(evm *EVM, contract *Contract, stack *Stack, op OpCode) []Zk
 	account := func(word *uint256.Int) common.Address { return common.Address(word.Bytes20()) }
 	switch op {
 	case JUMP, JUMPI:
-		values = []string{zkBool(contract.validJumpdest(stack.Back(0)))}
+		values = []string{zkBool(contract.validJumpdest(stack.back(0)))}
 	case RETURNDATACOPY:
 		values = []string{zkQuote(zkHex(uint64(len(evm.returnData))))}
 	case SLOAD, SSTORE:
-		slot := common.Hash(stack.Back(0).Bytes32())
+		slot := common.Hash(stack.back(0).Bytes32())
 		_, warm := db.SlotInAccessList(contract.Address(), slot)
 		values = []string{zkBool(warm)}
 		if op == SSTORE {
@@ -767,9 +767,9 @@ func zkGasTraceFacts(evm *EVM, contract *Contract, stack *Stack, op OpCode) []Zk
 			values = append(values, zkQuote(new(uint256.Int).SetBytes32(original[:]).Hex()), zkQuote(new(uint256.Int).SetBytes32(current[:]).Hex()))
 		}
 	case BALANCE, EXTCODESIZE, EXTCODEHASH, EXTCODECOPY:
-		values = []string{zkBool(db.AddressInAccessList(account(stack.Back(0))))}
+		values = []string{zkBool(db.AddressInAccessList(account(stack.back(0))))}
 	case CALL, CALLCODE, DELEGATECALL, STATICCALL:
-		target := account(stack.Back(1))
+		target := account(stack.back(1))
 		delegate := "null"
 		if to, ok := types.ParseDelegation(db.GetCode(target)); ok {
 			delegate = zkBool(db.AddressInAccessList(to))
@@ -777,7 +777,7 @@ func zkGasTraceFacts(evm *EVM, contract *Contract, stack *Stack, op OpCode) []Zk
 		}
 		values = []string{zkBool(db.AddressInAccessList(target)), zkBool(db.Empty(target)), delegate}
 	case SELFDESTRUCT:
-		beneficiary := account(stack.Back(0))
+		beneficiary := account(stack.back(0))
 		values = []string{zkBool(db.AddressInAccessList(beneficiary)), zkBool(db.Empty(beneficiary)), zkQuote(db.GetBalance(contract.Address()).Hex())}
 	default:
 		return nil
@@ -806,7 +806,7 @@ func zkGasTraceSpawnCharged(m *ZkGasMeter, depth int, step *zkGasPendingStep, er
 		return
 	}
 	e := o.event
-	e.GasAfter, e.Spawn, e.Charged = o.contract.Gas, true, true
+	e.GasAfter, e.Spawn, e.Charged = o.contract.Gas.ExecutionGas, true, true
 	e.Zk, e.Ok = r.charged(m.SpawnEstimate(step.opcode), uint64(m.schedule.OpcodeMultipliers[step.opcode]), err)
 	r.records = append(r.records, zkGasTraceRecord{kind: zkGasTraceRecordEvent, event: e})
 }

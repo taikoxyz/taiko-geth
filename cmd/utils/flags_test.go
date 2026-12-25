@@ -59,7 +59,9 @@ func Test_SplitTagsFlag(t *testing.T) {
 		{
 			"garbage",
 			"smth=smthelse=123",
-			map[string]string{},
+			map[string]string{
+				"smth": "smthelse=123",
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -72,6 +74,7 @@ func Test_SplitTagsFlag(t *testing.T) {
 	}
 }
 
+// CHANGE(taiko): --taiko with a Taiko network ID selects that network's genesis.
 func TestSetEthConfigUsesNetworkIDForTaikoGenesis(t *testing.T) {
 	t.Parallel()
 
@@ -113,5 +116,120 @@ func TestSetEthConfigUsesNetworkIDForTaikoGenesis(t *testing.T) {
 	want := core.TaikoGenesisBlock(params.TaikoHoodiNetworkID.Uint64()).ToBlock().Hash()
 	if got := cfg.Genesis.ToBlock().Hash(); got != want {
 		t.Fatalf("genesis hash mismatch: have %s want %s", got, want)
+	}
+}
+func TestIsNetworkPresetUsesFlagValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{
+			name: "unset",
+			want: false,
+		},
+		{
+			name: "enabled",
+			args: []string{"--sepolia"},
+			want: true,
+		},
+		{
+			name: "explicit false",
+			args: []string{"--sepolia=false"},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := newTestContext(t, tt.args, NetworkFlags...)
+			if got := IsNetworkPreset(ctx); got != tt.want {
+				t.Fatalf("IsNetworkPreset() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Tests that archive nodes index the entire chain by default, while honoring an
+// explicitly configured transaction history.
+func TestSetTransactionHistory(t *testing.T) {
+	t.Parallel()
+
+	var (
+		def     = ethconfig.Defaults.TransactionHistory
+		uint64p = func(n uint64) *uint64 { return &n }
+	)
+	tests := []struct {
+		name    string
+		archive bool
+		toml    *uint64 // TransactionHistory from the config file
+		legacy  uint64  // TxLookupLimit from the config file
+		args    []string
+		want    uint64
+	}{
+		{name: "full node, unset", want: def},
+		{name: "full node, flag", args: []string{"--history.transactions=1000"}, want: 1000},
+		{name: "full node, config file", toml: uint64p(1000), want: 1000},
+
+		{name: "archive, unset", archive: true, want: 0},
+		{name: "archive, flag", archive: true, args: []string{"--history.transactions=250000"}, want: 250000},
+		{name: "archive, flag zero", archive: true, args: []string{"--history.transactions=0"}, want: 0},
+		{name: "archive, flag default value", archive: true, args: []string{"--history.transactions=2350000"}, want: def},
+		{name: "archive, config file", archive: true, toml: uint64p(250000), want: 250000},
+		{name: "archive, config file zero", archive: true, toml: uint64p(0), want: 0},
+		{name: "archive, flag overrides config file", archive: true, toml: uint64p(250000), args: []string{"--history.transactions=1000"}, want: 1000},
+		{name: "archive, legacy config file", archive: true, legacy: 5000, want: 5000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := ethconfig.Defaults
+			cfg.NoPruning = tt.archive
+			if tt.toml != nil {
+				cfg.TransactionHistory = *tt.toml
+			}
+			if tt.legacy != 0 {
+				cfg.TxLookupLimit = tt.legacy
+			}
+			setTransactionHistory(newTestContext(t, tt.args, TransactionHistoryFlag), &cfg)
+			if cfg.TransactionHistory != tt.want {
+				t.Fatalf("TransactionHistory = %d, want %d", cfg.TransactionHistory, tt.want)
+			}
+		})
+	}
+}
+
+func newTestContext(t *testing.T, args []string, flags ...cli.Flag) *cli.Context {
+	t.Helper()
+
+	set := flag.NewFlagSet("test", flag.ContinueOnError)
+	for _, f := range flags {
+		if err := f.Apply(set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := set.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return cli.NewContext(nil, set, nil)
+}
+
+func TestRedactURL(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in, want string
+	}{
+		{"http://localhost:8545", "http://localhost:8545"},
+		{"https://user:secret@example.com/rpc", "https://user:xxxxx@example.com/rpc"},
+		{"ws://user@example.com", "ws://user@example.com"},
+		{"/path/to/geth.ipc", "/path/to/geth.ipc"},
+	}
+	for _, tt := range tests {
+		if got := redactURL(tt.in); got != tt.want {
+			t.Errorf("redactURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

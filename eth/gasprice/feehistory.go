@@ -97,9 +97,7 @@ func (oracle *Oracle) processBlock(bf *blockFees, percentiles []float64) {
 	// Fill in blob base fee and next blob base fee.
 	if excessBlobGas := bf.header.ExcessBlobGas; excessBlobGas != nil {
 		bf.results.blobBaseFee = eip4844.CalcBlobFee(config, bf.header)
-		excess := eip4844.CalcExcessBlobGas(config, bf.header, bf.header.Time)
-		next := &types.Header{Number: bf.header.Number, Time: bf.header.Time, ExcessBlobGas: &excess}
-		bf.results.nextBlobBaseFee = eip4844.CalcBlobFee(config, next)
+		bf.results.nextBlobBaseFee = eip4844.CalcNextBlobFee(config, bf.header)
 	} else {
 		bf.results.blobBaseFee = new(big.Int)
 		bf.results.nextBlobBaseFee = new(big.Int)
@@ -143,8 +141,12 @@ func (oracle *Oracle) processBlock(bf *blockFees, percentiles []float64) {
 	var txIndex int
 	sumGasUsed := sorter[0].gasUsed
 
+	// CHANGE(taiko): from Etna the gas used of a block is not the sum of what its
+	// transactions used, so take the sum. Before Etna the two are equal.
+	totalGasUsed := bf.receipts[len(bf.receipts)-1].CumulativeGasUsed
+
 	for i, p := range percentiles {
-		thresholdGasUsed := uint64(float64(bf.block.GasUsed()) * p / 100)
+		thresholdGasUsed := uint64(float64(totalGasUsed) * p / 100)
 		for sumGasUsed < thresholdGasUsed && txIndex < len(bf.block.Transactions())-1 {
 			txIndex++
 			sumGasUsed += sorter[txIndex].gasUsed
@@ -339,7 +341,12 @@ func (oracle *Oracle) FeeHistory(ctx context.Context, blocks uint64, unresolvedL
 		}
 		i := fees.blockNumber - oldestBlock
 		if fees.results.baseFee != nil {
-			reward[i], baseFee[i], baseFee[i+1], gasUsedRatio[i] = fees.results.reward, fees.results.baseFee, fees.results.nextBaseFee, fees.results.gasUsedRatio
+			// CHANGE(taiko): the computed next base fee is only an estimate on Taiko, never
+			// let it replace the base fee of a block in the range that arrived earlier.
+			reward[i], baseFee[i], gasUsedRatio[i] = fees.results.reward, fees.results.baseFee, fees.results.gasUsedRatio
+			if baseFee[i+1] == nil {
+				baseFee[i+1] = fees.results.nextBaseFee
+			}
 			blobGasUsedRatio[i], blobBaseFee[i], blobBaseFee[i+1] = fees.results.blobGasUsedRatio, fees.results.blobBaseFee, fees.results.nextBlobBaseFee
 		} else {
 			// getting no block and no error means we are requesting into the future (might happen because of a reorg)

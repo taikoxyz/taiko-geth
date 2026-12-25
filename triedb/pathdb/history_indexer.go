@@ -33,9 +33,8 @@ import (
 )
 
 const (
-	// The batch size for reading state histories
-	historyReadBatch  = 1000
-	historyIndexBatch = 8 * 1024 * 1024 // The number of state history indexes for constructing or deleting as batch
+	historyReadBatch  = 128     // Maximum number of histories read at once by each indexer.
+	historyIndexBatch = 1 << 20 // Flush threshold for pending index records, checked after each history.
 
 	stateHistoryIndexV0         = uint8(0)               // initial version of state index structure
 	stateHistoryIndexVersion    = stateHistoryIndexV0    // the current state index version
@@ -127,7 +126,7 @@ type batchIndexer struct {
 	ext     map[stateIdent][][]uint16 // List of extension for each state element
 	pending int                       // Number of entries processed in the current batch.
 	delete  bool                      // Operation mode: true for unindex, false for index.
-	lastID  uint64                    // ID of the most recently processed history.
+	lastID  uint64                    // ID of the last history in the batch, zero if no history was processed.
 	typ     historyType               // Type of history being processed (e.g., state or trienode).
 	db      ethdb.KeyValueStore       // Key-value database used to store or delete index data.
 }
@@ -157,10 +156,10 @@ func (b *batchIndexer) process(h history, id uint64) error {
 	return b.finish(false)
 }
 
-// finish writes the accumulated state indexes into the disk if either the
-// memory limitation is reached or it's requested forcibly.
+// finish writes the accumulated indexes and their progress when the batch
+// reaches the flush threshold or a flush is forced.
 func (b *batchIndexer) finish(force bool) error {
-	if b.pending == 0 {
+	if b.lastID == 0 {
 		return nil
 	}
 	if !force && b.pending < historyIndexBatch {
@@ -179,7 +178,7 @@ func (b *batchIndexer) finish(force bool) error {
 			defer batchMu.Unlock()
 
 			fn(batch)
-			if batch.ValueSize() >= ethdb.IdealBatchSize {
+			if !b.delete && batch.ValueSize() >= ethdb.IdealBatchSize {
 				batchSize += batch.ValueSize()
 				if err := batch.Write(); err != nil {
 					return err
@@ -248,6 +247,7 @@ func (b *batchIndexer) finish(force bool) error {
 	log.Debug("Committed batch indexer", "type", b.typ, "entries", len(b.index), "records", b.pending, "size", common.StorageSize(batchSize), "elapsed", common.PrettyDuration(time.Since(start)))
 
 	b.pending = 0
+	b.lastID = 0
 	clear(b.index)
 	clear(b.ext)
 	return nil
@@ -484,14 +484,18 @@ func (i *indexIniter) run(recover bool) {
 				<-done
 				done, interrupt = nil, nil
 			}
-			// If all state histories, including the one to be reverted, have
-			// been fully indexed, unindex it here and shut down the initializer.
-			if checkDone() {
+			// Unindex the reverted history if it has been indexed already.
+			if metadata := loadIndexMetadata(i.disk, i.typ); metadata != nil && metadata.Last == oldLastID {
 				i.log.Info("Truncate the extra history", "id", oldLastID)
 				if err := unindexSingle(oldLastID, i.disk, i.freezer, i.typ); err != nil {
+					i.last.Store(oldLastID)
 					signal.result <- err
-					return
+					continue
 				}
+				i.indexed.Store(newLastID)
+			}
+			// Shut down the initializer if the initial indexing has completed.
+			if canExit() {
 				close(i.done)
 				signal.result <- nil
 				i.log.Info("Histories have been fully indexed", "last", i.last.Load())
@@ -542,7 +546,7 @@ func (i *indexIniter) run(recover bool) {
 
 // next returns the ID of the next state history to be indexed.
 func (i *indexIniter) next() (uint64, error) {
-	tail, err := i.freezer.Tail()
+	tail, err := i.freezer.Tail(rawdb.DefaultHistoryGroup)
 	if err != nil {
 		return 0, err
 	}
@@ -719,6 +723,7 @@ func (i *indexIniter) recover() bool {
 // state history.
 type historyIndexer struct {
 	initer  *indexIniter
+	pruner  *indexPruner
 	typ     historyType
 	disk    ethdb.KeyValueStore
 	freezer ethdb.AncientStore
@@ -765,7 +770,7 @@ func checkVersion(disk ethdb.KeyValueStore, typ historyType) {
 	if err == nil {
 		version = fmt.Sprintf("%d", m.Version)
 	}
-	log.Info("Cleaned up obsolete history index", "type", typ, "version", version, "want", version)
+	log.Info("Cleaned up obsolete history index", "type", typ, "version", version, "want", fmt.Sprintf("%d", ver))
 }
 
 // newHistoryIndexer constructs the history indexer and launches the background
@@ -774,6 +779,7 @@ func newHistoryIndexer(disk ethdb.Database, freezer ethdb.AncientStore, lastHist
 	checkVersion(disk, typ)
 	return &historyIndexer{
 		initer:  newIndexIniter(disk, freezer, typ, lastHistoryID, noWait),
+		pruner:  newIndexPruner(disk, typ),
 		typ:     typ,
 		disk:    disk,
 		freezer: freezer,
@@ -782,6 +788,7 @@ func newHistoryIndexer(disk ethdb.Database, freezer ethdb.AncientStore, lastHist
 
 func (i *historyIndexer) close() {
 	i.initer.close()
+	i.pruner.close()
 }
 
 // inited returns a flag indicating whether the existing state histories
@@ -802,6 +809,8 @@ func (i *historyIndexer) extend(historyID uint64) error {
 	case <-i.initer.closed:
 		return errors.New("indexer is closed")
 	case <-i.initer.done:
+		i.pruner.pause()
+		defer i.pruner.resume()
 		return indexSingle(historyID, i.disk, i.freezer, i.typ)
 	case i.initer.interrupt <- signal:
 		return <-signal.result
@@ -819,9 +828,24 @@ func (i *historyIndexer) shorten(historyID uint64) error {
 	case <-i.initer.closed:
 		return errors.New("indexer is closed")
 	case <-i.initer.done:
+		i.pruner.pause()
+		defer i.pruner.resume()
 		return unindexSingle(historyID, i.disk, i.freezer, i.typ)
 	case i.initer.interrupt <- signal:
 		return <-signal.result
+	}
+}
+
+// prune signals the pruner that the history tail has advanced to the given ID,
+// so that stale index blocks referencing pruned histories can be removed.
+func (i *historyIndexer) prune(newTail uint64) {
+	select {
+	case <-i.initer.closed:
+		log.Debug("Ignored the pruning signal", "reason", "closed")
+	case <-i.initer.done:
+		i.pruner.prune(newTail)
+	default:
+		log.Debug("Ignored the pruning signal", "reason", "busy")
 	}
 }
 

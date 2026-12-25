@@ -26,6 +26,10 @@ var (
 	DevnetUnzenTime  uint64 = 0
 	MainnetUnzenTime uint64 = 1_786_021_200 // 2026-08-06 13:00:00 UTC
 	HoodiUnzenTime   uint64 = 1_781_787_600
+
+	// DevnetEtnaTime schedules Etna on the internal devnet. Every network leaves
+	// Etna unscheduled by default.
+	DevnetEtnaTime *uint64
 )
 
 // TaikoGenesisBlock returns the Taiko network genesis block configs.
@@ -57,6 +61,8 @@ func TaikoGenesisBlock(networkID uint64) *Genesis {
 		chainConfig.CancunTime = &DevnetUnzenTime
 		chainConfig.PragueTime = &DevnetUnzenTime
 		chainConfig.OsakaTime = &DevnetUnzenTime
+		chainConfig.AmsterdamTime = DevnetEtnaTime
+		chainConfig.EtnaTime = DevnetEtnaTime
 		allocJSON = taikoGenesis.InternalGenesisAllocJSON
 	case params.TaikoHoodiNetworkID.Uint64():
 		chainConfig.ChainID = params.TaikoHoodiNetworkID
@@ -79,6 +85,8 @@ func TaikoGenesisBlock(networkID uint64) *Genesis {
 		chainConfig.CancunTime = &DevnetUnzenTime
 		chainConfig.PragueTime = &DevnetUnzenTime
 		chainConfig.OsakaTime = &DevnetUnzenTime
+		chainConfig.AmsterdamTime = DevnetEtnaTime
+		chainConfig.EtnaTime = DevnetEtnaTime
 		allocJSON = taikoGenesis.InternalGenesisAllocJSON
 	}
 	var alloc GenesisAlloc

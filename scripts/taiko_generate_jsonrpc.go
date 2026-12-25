@@ -108,34 +108,9 @@ func exprToString(expr ast.Expr) string {
 	}
 }
 
-func generateReturnSchema(goType reflect.Type) map[string]interface{} {
-	switch goType.Kind() {
-	case reflect.Ptr:
-		return map[string]interface{}{
-			"$ref": "#/definitions/" + goType.String(),
-		}
-	case reflect.Slice:
-		elem := goType.Elem()
-		if elem.Kind() == reflect.Ptr {
-			return map[string]interface{}{
-				"type": "array",
-				"items": map[string]interface{}{
-					"$ref": "#/definitions/" + elem.String(),
-				},
-			}
-		}
-		return map[string]interface{}{
-			"type":  "array",
-			"items": generateTypeRef(elem),
-		}
-	default:
-		return generateTypeRef(goType)
-	}
-}
-
 func generateTypeRef(goType reflect.Type) map[string]interface{} {
 	switch goType.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		switch goType.String() {
 		case "*miner.PreBuiltTxList":
 			return map[string]interface{}{
@@ -158,9 +133,12 @@ func generateTypeRef(goType reflect.Type) map[string]interface{} {
 				"$ref": "#/definitions/*hexutil.Big",
 			}
 		}
+		if goType.Elem().Kind() == reflect.Slice {
+			return generateTypeRef(goType.Elem())
+		}
 	case reflect.Slice:
 		elem := goType.Elem()
-		if elem.Kind() == reflect.Ptr {
+		if elem.Kind() == reflect.Pointer {
 			return map[string]interface{}{
 				"type": "array",
 				"items": map[string]interface{}{
@@ -200,7 +178,7 @@ func extractMethods(obj interface{}, prefix string, paramMapping map[string][]st
 	methods := make(map[string]Method)
 
 	var recName string
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		recName = "*" + t.Elem().Name()
 	} else {
 		recName = t.Name()
@@ -236,7 +214,7 @@ func extractMethods(obj interface{}, prefix string, paramMapping map[string][]st
 		var resultType map[string]interface{}
 		if m.Type.NumOut() > 0 {
 			out := m.Type.Out(0)
-			resultType = generateReturnSchema(out)
+			resultType = generateTypeRef(out)
 		}
 
 		description := fmt.Sprintf("Invokes the %s method on %s", m.Name, recName)

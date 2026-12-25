@@ -28,11 +28,10 @@ const (
 	MaxGasLimit          uint64 = 0x7fffffffffffffff // Maximum the gas limit (2^63-1).
 	GenesisGasLimit      uint64 = 4712388            // Gas limit of the Genesis block.
 
-	MaxTxGas uint64 = 1 << 24 // Maximum transaction gas limit after eip-7825 (16,777,216).
+	MaxTxGas      uint64 = 1 << 24   // Maximum transaction gas limit after eip-7825 (16,777,216).
+	MaxTxTotalGas uint64 = 1<<32 - 1 // Maximum total transaction gas limit after eip-8037 (4,294,967,295).
 
 	MaximumExtraDataSize  uint64 = 32    // Maximum size extra data may be after Genesis.
-	ExpByteGas            uint64 = 10    // Times ceil(log256(exponent)) for the EXP instruction.
-	SloadGas              uint64 = 50    //
 	CallValueTransferGas  uint64 = 9000  // Paid for CALL when the value transfer is non-zero.
 	CallNewAccountGas     uint64 = 25000 // Paid for CALL when the destination address didn't exist prior.
 	TxGas                 uint64 = 21000 // Per transaction not creating a contract. NOTE: Not payable on data of calls between transactions.
@@ -75,8 +74,7 @@ const (
 	// Which becomes: 5000 - 2100 + 1900 = 4800
 	SstoreClearsScheduleRefundEIP3529 uint64 = SstoreResetGasEIP2200 - ColdSloadCostEIP2929 + TxAccessListStorageKeyGas
 
-	JumpdestGas   uint64 = 1     // Once per JUMPDEST operation.
-	EpochDuration uint64 = 30000 // Duration between proof-of-work epochs.
+	JumpdestGas uint64 = 1 // Once per JUMPDEST operation.
 
 	CreateDataGas         uint64 = 200   //
 	CallCreateDepth       uint64 = 1024  // Maximum depth of call/create stack.
@@ -84,11 +82,9 @@ const (
 	LogGas                uint64 = 375   // Per LOG* operation.
 	CopyGas               uint64 = 3     //	Multiplied by the number of 32-byte words that are copied (round up) for any *COPY operation and added.
 	StackLimit            uint64 = 1024  // Maximum size of VM stack allowed.
-	TierStepGas           uint64 = 0     // Once per operation, for a selection of them.
 	LogTopicGas           uint64 = 375   // Multiplied by the * of the LOG*, per LOG transaction. e.g. LOG0 incurs 0 * c_txLogTopicGas, LOG4 incurs 4 * c_txLogTopicGas.
 	CreateGas             uint64 = 32000 // Once per CREATE operation & contract-creation transaction.
 	Create2Gas            uint64 = 32000 // Once per CREATE2 operation
-	CreateNGasEip4762     uint64 = 1000  // Once per CREATEn operations post-verkle
 	SelfdestructRefundGas uint64 = 24000 // Refunded following a selfdestruct operation.
 	MemoryGas             uint64 = 3     // Times the address of the (highest referenced byte in memory + 1). NOTE: referencing happens on read, write and in instructions such as RETURN and CALL.
 
@@ -96,9 +92,39 @@ const (
 	TxDataNonZeroGasEIP2028   uint64 = 16    // Per byte of non zero data attached to a transaction after EIP 2028 (part in Istanbul)
 	TxTokenPerNonZeroByte     uint64 = 4     // Token cost per non-zero byte as specified by EIP-7623.
 	TxCostFloorPerToken       uint64 = 10    // Cost floor per byte of data as specified by EIP-7623.
+	TxCostFloorPerToken7976   uint64 = 16    // Cost floor per byte of data as specified by EIP-7976.
 	TxAccessListAddressGas    uint64 = 2400  // Per address specified in EIP 2930 access list
 	TxAccessListStorageKeyGas uint64 = 1900  // Per storage key specified in EIP 2930 access list
 	TxAuthTupleGas            uint64 = 12500 // Per auth tuple code specified in EIP-7702
+
+	// ExecutionPerAuthBaseCost is the state-independent per-authorization floor,
+	// defined in EIP-8037 as the sum of:
+	//
+	// - Calldata cost for the authorization tuple
+	// - ECDSA recovery of the authority address
+	// - Cold authority access (COLD_ACCOUNT_ACCESS)
+	// - Warm writes to the authority account
+	ExecutionPerAuthBaseCost uint64 = 7816
+
+	// EIP-2780: resource-based intrinsic transaction gas.
+	TxBaseCost2780  uint64 = 12000
+	TxValueCost2780 uint64 = 6000
+
+	// EIP-8038: state-access gas cost update (Amsterdam).
+	ColdAccountAccessAmsterdam         uint64 = 3000  // COLD_ACCOUNT_ACCESS: cold touch of an account
+	WarmAccountAccessAmsterdam         uint64 = 100   // WARM_ACCESS: warm touch of an account
+	AccountWriteAmsterdam              uint64 = 9000  // ACCOUNT_WRITE: surcharge for first-time write to an account
+	CallValueTransferAmsterdam         uint64 = 11300 // CALL_VALUE = ACCOUNT_WRITE + CallStipend (2300)
+	ColdStorageAccessAmsterdam         uint64 = 2100  // COLD_STORAGE_ACCESS: cold touch of a storage slot
+	WarmStorageAccessAmsterdam         uint64 = 100   // WARM_STORAGE_ACCESS: warm touch of a storage slot
+	StorageWriteAmsterdam              uint64 = 10000 // STORAGE_WRITE: surcharge for first-time write to a storage slot
+	StorageClearRefundAmsterdam        uint64 = 11616 // STORAGE_CLEAR_REFUND: refund for clearing a storage slot
+	CreateAccessAmsterdam              uint64 = 12000 // CREATE_ACCESS = ACCOUNT_WRITE + COLD_ACCOUNT_ACCESS
+	TxAccessListAddressGasAmsterdam    uint64 = 2900  // ACCESS_LIST_ADDRESS_COST
+	TxAccessListStorageKeyGasAmsterdam uint64 = 2000  // ACCESS_LIST_STORAGE_KEY_COST
+
+	// SetSelfDelegateWriteGas is the EIP-7851 charge for changing the delegation indicator.
+	SetSelfDelegateWriteGas uint64 = AccountWriteAmsterdam
 
 	// These have been changed during the course of the chain
 	CallGasFrontier              uint64 = 40  // Once per CALL operation & message call transaction.
@@ -143,7 +169,7 @@ const (
 
 	MaxCodeSize              = 24576                    // Maximum bytecode to permit for a contract
 	MaxInitCodeSize          = 2 * MaxCodeSize          // Maximum initcode to permit in a creation transaction and create instructions
-	MaxCodeSizeAmsterdam     = 32768                    // Maximum bytecode to permit for a contract post Amsterdam
+	MaxCodeSizeAmsterdam     = 65536                    // Maximum bytecode to permit for a contract post Amsterdam
 	MaxInitCodeSizeAmsterdam = 2 * MaxCodeSizeAmsterdam // Maximum initcode to permit in a creation transaction and create instructions post Amsterdam
 
 	// Precompiled contract gas prices
@@ -192,6 +218,22 @@ const (
 	HistoryServeWindow = 8191 // Number of blocks to serve historical block hashes for, EIP-2935.
 
 	MaxBlockSize = 8_388_608 // maximum size of an RLP-encoded block
+
+	// BALItemCost is the gas-cost divisor for the EIP-7928 block access list
+	// size constraint: bal_items <= block_gas_limit / BALItemCost, where
+	// bal_items counts every distinct address in the BAL plus every storage
+	// key (writes + reads) carried by those accounts.
+	//
+	// The value (2000) is set deliberately below COLD_SLOAD_COST (2100) so
+	// the bound has a small safety margin for system-contract accesses that
+	// don't consume block gas.
+	BALItemCost uint64 = 2000
+
+	AccountCreationSize       = 120
+	StorageCreationSize       = 64
+	AuthorizationCreationSize = 23
+	CostPerStateByte          = 1530
+	SystemMaxSStoresPerCall   = 16
 )
 
 // Bls12381G1MultiExpDiscountTable is the gas discount table for BLS12-381 G1 multi exponentiation operation
@@ -228,12 +270,29 @@ var (
 	// EIP-7251 - Increase the MAX_EFFECTIVE_BALANCE
 	ConsolidationQueueAddress = common.HexToAddress("0x0000BBdDc7CE488642fb579F8B00f3a590007251")
 	ConsolidationQueueCode    = common.FromHex("3373fffffffffffffffffffffffffffffffffffffffe1460d35760115f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1461019a57600182026001905f5b5f82111560685781019083028483029004916001019190604d565b9093900492505050366060146088573661019a573461019a575f5260205ff35b341061019a57600154600101600155600354806004026004013381556001015f358155600101602035815560010160403590553360601b5f5260605f60143760745fa0600101600355005b6003546002548082038060021160e7575060025b5f5b8181146101295782810160040260040181607402815460601b815260140181600101548152602001816002015481526020019060030154905260010160e9565b910180921461013b5790600255610146565b90505f6002555f6003555b5f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff141561017357505f5b6001546001828201116101885750505f61018e565b01600190035b5f555f6001556074025ff35b5f5ffd")
+
+	// EIP-8282 - Builder Execution Requests
+	BuilderDepositAddress = common.HexToAddress("0x0000BFF46984E3725691FA540A8C7589300D8282")
+	BuilderDepositCode    = common.FromHex("0x3373fffffffffffffffffffffffffffffffffffffffe1461011c575f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff146102705760015460088111605257506058565b60089003015b601190600182026001905f5b5f821115607f57810190830284830290049160010191906064565b90939004925050503660b814609f57366102705734610270575f5260205ff35b8034106102705760383567ffffffffffffffff1680633b9aca001161027057633b9aca00029034031061027057600154600101600155600354806006026004015f358155600101602035815560010160403581556001016060358155600101608035815560010160a035905560b85f5f3760b85fa0600101600355005b60035460025480820380604011610131575060405b5f5b8181146101d7578281016006026004018160b8028154815260200181600101548152602001816002015480825260401c67ffffffffffffffff16816010018160381c81600701538160301c81600601538160281c81600501538160201c81600401538160181c81600301538160101c81600201538160081c816001015353602001816003015481526020018160040154815260200190600501549052600101610133565b91018092146101e957906002556101f4565b90505f6002555f6003555b36610242575f54600154817fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1461023057600882820111610238575b50505f610264565b0160089003610264565b7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5b5f555f60015560b8025ff35b5f5ffd")
+	BuilderExitAddress    = common.HexToAddress("0x000064D678505AD48F8CCB093BC65613800E8282")
+	BuilderExitCode       = common.FromHex("0x3373fffffffffffffffffffffffffffffffffffffffe1460e1575f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff146101c65760015460028111605157506057565b60029003015b601190600182026001905f5b5f821115607e57810190830284830290049160010191906063565b909390049250505036603014609e57366101c657346101c6575f5260205ff35b34106101c657600154600101600155600354806003026004013381556001015f35815560010160203590553360601b5f5260305f60143760445fa0600101600355005b6003546002548082038060101160f5575060105b5f5b81811461012d5782810160030260040181604402815460601b8152601401816001015481526020019060020154905260010160f7565b910180921461013f579060025561014a565b90505f6002555f6003555b36610198575f54600154817fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff146101865760028282011161018e575b50505f6101ba565b01600290036101ba565b7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5b5f555f6001556044025ff35b5f5ffd")
+
+	// EIP-8483 - Post-quantum material registration. See
+	// https://github.com/ethereum/sys-asm/commit/e00c527bc34b6b5df09598e450433e635990f55f for the runtimes.
+	// The provisional addresses use the EIP-7997 factory and CREATE2 salts
+	// 0x2ed53 (validator) and 0x185c2 (builder).
+	ValidatorPQRegistrationAddress = common.HexToAddress("0x0000A087e18201ADFAb5f03b33Cb571F7E158344")
+	ValidatorPQRegistrationCode    = common.FromHex("0x3373fffffffffffffffffffffffffffffffffffffffe1461040d575f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1461050d57807ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe1460b3576001546102008111607957506080565b6102009003015b601190600182026001905f5b5f82111560a75781019083028483029004916001019190608c565b909390049250505060bd565b506601c6bf526340005b366107de1460d6573661050d573461050d575f5260205ff35b341061050d5760783560e01c61050d577f2fe199f0484c92004a7143682fc0a7d76126031eb8591245f6db46fed85894975f524660205260545f60403760945f205f60e01b607252607c355f5260343560701b806012526030356024527a1a6c65616e584d53533a6e31383a6833323a77347637325431343760201b603652906052526078358060031a60181b8160021a60101b178160011a60081b17905f1a178060e01b607652607a5f208060701c713333333333333333333333333333333333338160021c81169116018060041c01710f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f167101010101010101010101010101010101010102600e1a60931861050d57828217805f52600260c01b60205280605052600160c01b6070528060a0525f60c0526401000000001760f0525f610110525f5f5b828160021c1a8060011c81169183608e01358360401661025d578260801661025157826040166102445760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461011801526001018360a00135836010166102a9578260201661029d57826010166102905760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461012a01526001018360b20135836004166102f557826008166102e957826004166102dc5760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461013c01526001018360c4013583600116610341578260021661033557826001166103285760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461014e015260010191505090604801908060481861020d5750505061053860f02091640200000000175f5260015b8160011c8060c01b8260e01b176020529160011660120292836028185291603a188260120261058c0160129137604c5f2091600101806021186103705750506030351860701c61050d57600154600101600155600354806005026004013381556001015f3581556001016020358155600101604035815560010160603560401c60401b90553360601b5f5260785f601437608c5fa0600101600355005b600354600254808203806104001161042457506104005b5f5b8181146104715782810160050260040181608c02815460601b815260140181600101548152602001816002015481526020018160030154815260200190600401549052600101610426565b9101809214610483579060025561048e565b90505f6002555f6003555b366104df575f54600154817ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe11156104cc57610200828201116104d4575b50505f610501565b016102009003610501565b7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5b5f555f600155608c025ff35b5f5ffd")
+	BuilderPQRegistrationAddress   = common.HexToAddress("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+	BuilderPQRegistrationCode      = common.FromHex("0x3373fffffffffffffffffffffffffffffffffffffffe14610403575f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff146104f757807ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe1460b1576001546002811160785750607e565b60029003015b601190600182026001905f5b5f82111560a55781019083028483029004916001019190608a565b909390049250505060bb565b506601c6bf526340005b366107ba1460d457366104f757346104f7575f5260205ff35b34106104f75760543560e01c6104f7577f2fe199f0484c92004a7143682fc0a7d76126031eb8591245f6db46fed85894975f524660205260545f60403760945f205f60e01b6072526058355f5260343560701b806012526030356024527a1a6c65616e584d53533a6e31383a6833323a77347637325431343760201b603652906052526054358060031a60181b8160021a60101b178160011a60081b17905f1a178060e01b607652607a5f208060701c713333333333333333333333333333333333338160021c81169116018060041c01710f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f167101010101010101010101010101010101010102600e1a6093186104f757828217805f52600260c01b60205280605052600160c01b6070528060a0525f60c0526401000000001760f0525f610110525f5f5b828160021c1a8060011c81169183606a01358360401661025b578260801661024f57826040166102425760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b84610118015260010183607c0135836010166102a7578260201661029b578260101661028e5760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461012a015260010183608e0135836004166102f357826008166102e757826004166102da5760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461013c01526001018360a001358360011661033f578260021661033357826001166103265760c8528060c353603a60a0205b60785280607353603a6050205b60285280602353603a5f205b8461014e015260010191505090604801908060481861020b5750505061053860f02091640200000000175f5260015b8160011c8060c01b8260e01b176020529160011660120292836028185291603a18826012026105680160129137604c5f20916001018060211861036e5750506030351860701c6104f757600154600101600155600354806004026004013381556001015f358155600101602035815560010160403560601c60601b90553360601b5f5260545f60143760685fa0600101600355005b600354600254808203806104001161041a57506104005b5f5b81811461045d5782810160040260040181606802815460601b815260140181600101548152602001816002015481526020019060030154905260010161041c565b910180921461046f579060025561047a565b90505f6002555f6003555b366104c9575f54600154817ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe11156104b7576002828201116104bf575b50505f6104eb565b01600290036104eb565b7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5b5f555f6001556068025ff35b5f5ffd")
+
+	// EIP-7997 - Deterministic deployment factory (keyless CREATE2 factory)
+	DeterministicFactoryAddress = common.HexToAddress("0x4e59b44847b379578588920cA78FbF26c0B4956C")
+	DeterministicFactoryCode    = common.FromHex("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3")
 )
 
 // System log events.
 var (
 	// EIP-7708 - System logs emitted for ETH transfer and burn
 	EthTransferLogEvent = common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef") // keccak256('Transfer(address,address,uint256)')
-	EthBurnLogEvent     = common.HexToHash("0xcc16f5dbb4873280815c1ee09dbd06736cffcc184412cf7a71a0fdb75d397ca5") // keccak256('Burn(address,uint256)')
-
 )
